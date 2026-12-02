@@ -7,6 +7,9 @@ import { supabaseAdmin } from "../../../lib/supabaseAdmin";
 import { buildJobMap } from "../../../lib/board";
 import { applyFirstSeen } from "../../../lib/firstSeen";
 import { heartbeat } from "../../../lib/heartbeat";
+// Hand the fresh snapshot to the web server in-process so /api/jobs/cache serves it from
+// RAM with no Supabase read (this cron runs in the same Next process). See snapshotStore.
+import { setSnapshot } from "../../../lib/snapshotStore";
 
 export const config = { maxDuration: 120 };
 
@@ -53,6 +56,8 @@ export default async function handler(req, res) {
       .from("job_cache")
       .upsert({ id: "live", data: { gz }, updated_at: new Date().toISOString() }, { onConflict: "id" });
     if (error) return res.status(500).json({ ok: false, error: error.message });
+    // Serve this straight from memory going forward — no Supabase re-read on the board path.
+    setSnapshot(gz, Date.now());
 
     await heartbeat("build-snapshot", true, `${companies} companies${stamped ? "" : " (unstamped)"}`);
     return res.status(200).json({ ok: true, companies, stamped, bytes: gz.length, ms: Date.now() - started });

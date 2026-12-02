@@ -4,6 +4,10 @@ import { rateLimit, getClientIp } from "../../../lib/rateLimit";
 // First-seen posted-date stamping lives in a shared module so the build-snapshot cron
 // (the authoritative writer) and this client-POST fallback use the exact same logic.
 import { applyFirstSeen, getFirstSeenDiag, SEEN_ID, REG_VERSION, GRACE_MS } from "../../../lib/firstSeen";
+// Process-local snapshot cache shared with the build-snapshot cron (same Next process), so
+// serving the board needs no Supabase read — see lib/snapshotStore.js.
+import { getSnapshot, setSnapshot } from "../../../lib/snapshotStore";
+import { isSafeMode } from "../../../lib/safeMode";
 
 // Raise Next.js's default 1MB API body limit — the compressed snapshot can be a few MB.
 // (Stays under Vercel's hard 4.5MB request cap.)
@@ -19,11 +23,16 @@ export const config = { api: { bodyParser: { sizeLimit: "4mb" } } };
 // for ~2.5x fewer full board rebuilds (less server work + outbound ATS fetching).
 const TTL_MS = 30 * 60 * 1000;
 
-// In-memory snapshot cache. On a persistent Node server this serves the (multi-MB) blob
-// to every visitor from RAM and reads Supabase at most once per MEM_TTL — a major egress
-// cut, since otherwise each board load re-downloaded the whole snapshot from the database.
-let MEM = { gz: null, updatedAt: 0, fetchedAt: 0 };
+// The snapshot itself now lives in lib/snapshotStore (shared in-process with the cron that
+// writes it), so the board is served from RAM/disk with no Supabase egress. We only reach
+// back to Supabase as a cold-start / degraded fallback: when we have no local snapshot, or
+// the local one is old enough that the cron may not be updating THIS process (e.g. it got
+// split into a separate container). That fallback is throttled to once per MEM_TTL and is
+// itself change-gated (reads the tiny updated_at before the heavy blob).
 const MEM_TTL = 60 * 1000;
+const STALE_FALLBACK_MS = 20 * 60 * 1000; // local snapshot older than this → try Supabase
+let _fbUpdatedAt = 0;   // updated_at(ms) of the last blob we pulled from Supabase
+let _fbCheckedAt = 0;   // last time we attempted the Supabase fallback
 
 // Validate an incoming compressed snapshot before we store it, so a bad actor can't
 // poison the shared cache. Layered + safe:
@@ -77,40 +86,33 @@ export default async function handler(req, res) {
       // Let browsers (and any CDN in front) cache briefly too.
       res.setHeader("Cache-Control", "public, max-age=60, s-maxage=60");
       const now = Date.now();
-      if (!MEM.gz || (now - MEM.fetchedAt) > MEM_TTL) {
+      // 1) Serve from the process-local store (filled in-process by the cron). No egress.
+      let snap = getSnapshot();
+      const localAge = snap ? (now - snap.updatedAt) : Infinity;
+      // 2) Fallback to Supabase ONLY when we have nothing local, or the local copy is stale
+      //    enough that the cron may not be feeding this process. Throttled + change-gated.
+      // Safe mode: never touch Supabase for the board — serve whatever's in the local store.
+      if ((!snap || localAge > STALE_FALLBACK_MS) && (now - _fbCheckedAt) > MEM_TTL && !isSafeMode()) {
+        _fbCheckedAt = now;
         try {
-          // EGRESS SAVER: the `data` column is the whole multi-MB gzipped board. The
-          // build-snapshot cron only rewrites this row every ~10-25 min, so re-reading the
-          // full payload on every cache miss (~once/min) was pulling tens of GB/month out of
-          // the database for no reason. Instead, do a cheap freshness check first — select
-          // ONLY `updated_at` (a few bytes) — and download the heavy `data` blob ONLY when
-          // the row actually changed (or we have nothing cached yet).
           const { data: meta, error: metaErr } = await supabaseAdmin.from("job_cache").select("updated_at").eq("id", "live").single();
           if (!metaErr || metaErr.code === "PGRST116") {
             const rowUpdated = (meta && meta.updated_at) ? new Date(meta.updated_at).getTime() : 0;
-            if (!MEM.gz || rowUpdated > MEM.updatedAt) {
-              // New snapshot (or cold cache) → fetch the big payload exactly once per change.
+            // Only pull the heavy blob when it's actually newer than what we last fetched.
+            if (rowUpdated > _fbUpdatedAt || !snap) {
               const { data, error } = await supabaseAdmin.from("job_cache").select("data,updated_at").eq("id", "live").single();
-              if (!error || error.code === "PGRST116") {
-                MEM = {
-                  gz: (data && data.data && data.data.gz) || MEM.gz,
-                  updatedAt: (data && data.updated_at) ? new Date(data.updated_at).getTime() : rowUpdated,
-                  fetchedAt: now,
-                };
-              } else {
-                MEM.fetchedAt = now; // read failed — keep the blob we have, just reset the clock
+              if ((!error || error.code === "PGRST116") && data && data.data && data.data.gz) {
+                _fbUpdatedAt = (data.updated_at) ? new Date(data.updated_at).getTime() : rowUpdated;
+                setSnapshot(data.data.gz, _fbUpdatedAt); // populate the local store
+                snap = getSnapshot();
               }
-            } else {
-              // Unchanged → keep serving the in-RAM blob; no heavy read needed.
-              MEM.fetchedAt = now;
-              if (rowUpdated) MEM.updatedAt = rowUpdated;
             }
           }
-        } catch (e) { /* keep whatever we had in memory */ }
+        } catch (e) { /* keep whatever the store has */ }
       }
-      if (MEM.gz && MEM.updatedAt) {
-        const ageMs = Date.now() - MEM.updatedAt;
-        if (ageMs < TTL_MS) return res.status(200).json({ fresh: true, gz: MEM.gz, ageMs });
+      if (snap && snap.gz && snap.updatedAt) {
+        const ageMs = Date.now() - snap.updatedAt;
+        if (ageMs < TTL_MS) return res.status(200).json({ fresh: true, gz: snap.gz, ageMs });
         return res.status(200).json({ fresh: false, note: `stale (${Math.round(ageMs / 1000)}s)` });
       }
       return res.status(200).json({ fresh: false, note: "no snapshot yet" });
@@ -146,8 +148,10 @@ export default async function handler(req, res) {
 
       const { error: upErr } = await supabaseAdmin.from("job_cache").upsert({ id: "live", data: { gz: outGz }, updated_at: new Date().toISOString() }, { onConflict: "id" });
       if (upErr) return res.status(500).json({ error: "save failed: " + upErr.message });
-      // Reflect the new snapshot in the in-memory cache immediately.
-      MEM = { gz: outGz, updatedAt: Date.now(), fetchedAt: Date.now() };
+      // Reflect the new snapshot in the process-local store immediately (no re-read needed).
+      const upAt = Date.now();
+      setSnapshot(outGz, upAt);
+      _fbUpdatedAt = upAt;
       return res.status(200).json({ ok: true, savedBytes: outGz.length, stamped });
     }
     return res.status(405).json({ error: "GET or POST only" });

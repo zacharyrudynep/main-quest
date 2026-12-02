@@ -3,6 +3,7 @@
 // followed studios. De-dups via a per-user `digestedKeys` list so the same posting
 // isn't sent in two consecutive digests; skips users with nothing new.
 import { supabaseAdmin } from "../../../lib/supabaseAdmin";
+import { isSafeMode } from "../../../lib/safeMode";
 import { fetchAllJobs } from "../../../lib/atsLite";
 import { asAlertArray, alertHasCriteria, jobMatchesAnyAlert } from "../../../lib/matchAlert";
 import { sendWeeklyDigest } from "../../../lib/resend";
@@ -22,6 +23,8 @@ export default async function handler(req, res) {
   const auth = req.headers.authorization || "";
   const authorized = secret && (auth === `Bearer ${secret}` || req.query.key === secret);
   if (secret && !authorized) return res.status(401).json({ error: "unauthorized" });
+  // Egress safe mode: skip this run entirely (it reads every digest subscriber's profile keys).
+  if (isSafeMode()) return res.status(200).json({ ok: true, skipped: "safe-mode" });
 
   const base = process.env.NEXT_PUBLIC_SITE_URL || "https://mainquestjobs.com";
   const started = Date.now();

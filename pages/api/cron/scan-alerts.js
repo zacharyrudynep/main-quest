@@ -1,4 +1,5 @@
 import { supabaseAdmin } from "../../../lib/supabaseAdmin";
+import { isSafeMode } from "../../../lib/safeMode";
 import { fetchAllJobs } from "../../../lib/atsLite";
 import { sendJobAlertEmail } from "../../../lib/resend";
 import { heartbeat } from "../../../lib/heartbeat";
@@ -19,6 +20,8 @@ export default async function handler(req, res){
   const auth = req.headers.authorization || "";
   const authorized = secret && (auth === `Bearer ${secret}` || req.query.key === secret);
   if(secret && !authorized) return res.status(401).json({ error: "unauthorized" });
+  // Egress safe mode: skip this run entirely (it reads every user's profile keys).
+  if (isSafeMode()) return res.status(200).json({ ok: true, skipped: "safe-mode" });
 
   const base = process.env.NEXT_PUBLIC_SITE_URL || "https://mainquestjobs.com";
   const started = Date.now();
@@ -89,8 +92,8 @@ export default async function handler(req, res){
         const fd = (fr && fr.data && typeof fr.data === "object") ? fr.data : {};
         const fdSeen = new Set([...(fd.seenInboxKeys || []), ...((fd.inbox || []).map(n => n && n.jobKey))].filter(Boolean).map(_nkFrom));
         const addItems = candidateInbox.filter(m => !fdSeen.has(m.jobKey));
-        const nextEmailed = [...new Set([...(fd.emailedKeys || []).map(_nkFrom), ...emailedKeys])].slice(-5000);
-        const nextSeen = [...new Set([...fdSeen, ...addItems.map(m => m.jobKey)])].slice(-5000);
+        const nextEmailed = [...new Set([...(fd.emailedKeys || []).map(_nkFrom), ...emailedKeys])].slice(-800);
+        const nextSeen = [...new Set([...fdSeen, ...addItems.map(m => m.jobKey)])].slice(-1500);
         const changedEmail = emailOn && nextEmailed.length !== (fd.emailedKeys || []).length;
         const changedSeen = nextSeen.length !== (fd.seenInboxKeys || []).length;
         if(changedEmail || addItems.length || changedSeen){

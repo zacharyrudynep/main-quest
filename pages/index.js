@@ -4999,7 +4999,7 @@ export default function App() {
       // seenInboxKeys only GROWS: union server + patch + every current inbox key,
       // so a surfaced/read/cleared job is never re-added as new.
       const inboxKeys=((merged.inbox)||[]).map(n=>n&&n.jobKey).filter(Boolean);
-      merged.seenInboxKeys=[...new Set([...(server.seenInboxKeys||[]),...(patch.seenInboxKeys||[]),...inboxKeys].map(_inboxKeyFrom))].slice(-5000);
+      merged.seenInboxKeys=[...new Set([...(server.seenInboxKeys||[]),...(patch.seenInboxKeys||[]),...inboxKeys].map(_inboxKeyFrom))].slice(-1500);
       // Use UPDATE (not upsert): the row always exists after signup, and upsert's INSERT
       // path needs an INSERT RLS policy that typically isn't granted to authenticated —
       // which made these client writes silently fail. UPDATE needs only the UPDATE policy.
