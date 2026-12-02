@@ -52,12 +52,13 @@ export default async function handler(req, res) {
     catch (e) { await heartbeat("first-seen", false, String((e && e.message) || e).slice(0, 120)); }
 
     const gz = zlib.gzipSync(Buffer.from(JSON.stringify(map), "utf8")).toString("base64");
+    // Feed the in-process store FIRST, before the DB write — so the board keeps serving a
+    // fresh snapshot from memory even if Supabase is unavailable (e.g. throttled for egress).
+    setSnapshot(gz, Date.now());
     const { error } = await supabaseAdmin
       .from("job_cache")
       .upsert({ id: "live", data: { gz }, updated_at: new Date().toISOString() }, { onConflict: "id" });
-    if (error) return res.status(500).json({ ok: false, error: error.message });
-    // Serve this straight from memory going forward — no Supabase re-read on the board path.
-    setSnapshot(gz, Date.now());
+    if (error) return res.status(500).json({ ok: false, error: error.message, served: true });
 
     await heartbeat("build-snapshot", true, `${companies} companies${stamped ? "" : " (unstamped)"}`);
     return res.status(200).json({ ok: true, companies, stamped, bytes: gz.length, ms: Date.now() - started });
