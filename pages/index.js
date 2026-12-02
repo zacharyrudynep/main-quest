@@ -1795,7 +1795,7 @@ function FeatureShowcase(){
   </>;
 }
 
-function Auth({onLogin,onGuest}) {
+function Auth({onLogin,onGuest,outage}) {
   const mobile = useIsMobile();
   const [mode,setMode]=useState("login");const [tsToken,setTsToken]=useState("");
   const [mfaStep,setMfaStep]=useState(false),[mfaFactor,setMfaFactor]=useState(""),[mfaUid,setMfaUid]=useState(""),[mfaCode,setMfaCode]=useState("");
@@ -1951,6 +1951,11 @@ function Auth({onLogin,onGuest}) {
             <div style={{fontFamily:"'Cinzel',serif",fontSize:18,fontWeight:700,color:"#f4edd8",marginBottom:4}}>{mode==="login"?"Welcome Back":"Begin Your Journey"}</div>
             <div style={{fontSize:12,color:"rgba(244,237,216,.5)",fontStyle:"italic"}}>{mode==="login"?"Sign in to track your applications.":"Create your account to get started."}</div>
           </div>
+          {outage&&<div style={{background:"rgba(240,208,128,.1)",border:"1px solid rgba(240,208,128,.4)",borderRadius:10,padding:"12px 14px",lineHeight:1.5}}>
+            <div style={{fontWeight:700,marginBottom:4,fontFamily:"'Cinzel',serif",fontSize:12.5,color:"#f0d080"}}>⚠ Reduced mode</div>
+            <div style={{fontSize:12,color:"rgba(244,237,216,.7)"}}>We're having trouble reaching our servers right now, so signing in may not work. You can still browse every posting as a guest.</div>
+            <button onClick={()=>onGuest&&onGuest()} style={{marginTop:10,width:"100%",background:G,border:"none",color:"#0a0608",cursor:"pointer",borderRadius:8,padding:"10px",fontSize:12,fontWeight:800,fontFamily:"'Cinzel',serif",letterSpacing:.5}}>Continue as Guest →</button>
+          </div>}
           {mode==="signup"&&<div>
             <div style={{fontSize:10,color:"rgba(201,168,76,.8)",textTransform:"uppercase",letterSpacing:1.5,fontFamily:"'Cinzel',serif",marginBottom:5}}>Full Name</div>
             <div style={{position:"relative"}}><span style={{position:"absolute",left:12,top:"50%",transform:"translateY(-50%)",opacity:.5,pointerEvents:"none",display:"flex"}}><I.Person s={14} c="#c9a84c"/></span><input className="mq-in" placeholder="Your name" value={name} onChange={e=>setName(e.target.value)} onKeyDown={e=>e.key==="Enter"&&submit()} autoFocus/></div>
@@ -4703,6 +4708,16 @@ export default function App() {
   const followHint=()=>{ setTab("jobs"); setToast("Tap the 🔔 on any studio card to follow it and hear about new roles."); };
   const [pricingDismissed,setPricingDismissed]=useState(false);
   const [guest,setGuest]=useState(()=>!!(__mqAuthCache&&__mqAuthCache.guest));
+  // "Reduced mode" flag: true when the server is in egress safe mode (Supabase-independent
+  // check). Drives a "continue as guest" prompt on the sign-in screen when the site is capped.
+  const [outage,setOutage]=useState(false);
+  useEffect(()=>{
+    if(typeof window==="undefined")return;
+    try{ const p=new URLSearchParams(window.location.search);
+      if(p.get("guest")==="1"){ setGuest(true); try{ p.delete("guest"); const q=p.toString(); window.history.replaceState({},"",window.location.pathname+(q?`?${q}`:"")); }catch(e){} }
+    }catch(e){}
+    (async()=>{ try{ const r=await fetch("/api/status",{cache:"no-store"}); if(r.ok){ const j=await r.json().catch(()=>({})); if(j&&j.safeMode) setOutage(true); } }catch(e){} })();
+  },[]);
   const [showLoginPopup,setShowLoginPopup]=useState(false);
   const requestLogin=useCallback(()=>setShowLoginPopup(true),[]);
   const [jobSort,setJobSort]=useState("default");
@@ -5606,7 +5621,7 @@ export default function App() {
 
   if(!user&&!guest){
     if(!authChecked)return <div style={{minHeight:"100vh",background:"#080608",display:"flex",alignItems:"center",justifyContent:"center"}}><div style={{color:"#c9a84c",fontFamily:"'Cinzel',serif",fontSize:14,letterSpacing:1,display:"flex",alignItems:"center",gap:8,justifyContent:"center"}}><I.Sword s={16} c="#c9a84c"/>Loading…</div></div>;
-    return <Auth onLogin={login} onGuest={()=>setGuest(true)}/>;
+    return <Auth onLogin={login} onGuest={()=>setGuest(true)} outage={outage}/>;
   }
 
   // Intro loading screen — shown once after login/guest while the job board's

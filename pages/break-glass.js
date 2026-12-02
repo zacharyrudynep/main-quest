@@ -84,7 +84,7 @@ export default function BreakGlass() {
               {msg && <div style={{ marginTop: 10, color: "#e07060", fontSize: 13 }}>{msg}</div>}
             </div>
             <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-              <a href="/" style={{ textDecoration: "none", color: "#c9a84c", fontSize: 13, border: "1px solid rgba(201,168,76,.25)", borderRadius: 8, padding: "9px 14px" }}>Open board →</a>
+              <a href="/?guest=1" style={{ textDecoration: "none", color: "#c9a84c", fontSize: 13, border: "1px solid rgba(201,168,76,.25)", borderRadius: 8, padding: "9px 14px" }}>Open board (guest) →</a>
               <a href="/verify" style={{ textDecoration: "none", color: "#c9a84c", fontSize: 13, border: "1px solid rgba(201,168,76,.25)", borderRadius: 8, padding: "9px 14px" }}>ATS verify →</a>
               <a href="/admin" style={{ textDecoration: "none", color: "#c9a84c", fontSize: 13, border: "1px solid rgba(201,168,76,.25)", borderRadius: 8, padding: "9px 14px" }}>Admin →</a>
               <button onClick={signOut} style={{ marginLeft: "auto", background: "none", border: "1px solid rgba(244,237,216,.2)", color: "rgba(244,237,216,.6)", borderRadius: 8, padding: "9px 14px", fontSize: 13, cursor: "pointer" }}>End session</button>
