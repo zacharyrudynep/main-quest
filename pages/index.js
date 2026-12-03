@@ -336,6 +336,9 @@ const COUNTRY_CONTINENT = {
   "South Africa":"Africa","South Korea":"Asia","Spain":"Europe","Sri Lanka":"Asia","Sweden":"Europe",
   "Switzerland":"Europe","Taiwan":"Asia","Tanzania":"Africa","Thailand":"Asia","Tunisia":"Africa","Turkey":"Asia",
   "Uganda":"Africa","Ukraine":"Europe","United Arab Emirates":"Asia","United Kingdom":"Europe",
+  // UK constituents + name variants used as companiesData country keys, so they roll into Europe
+  "England":"Europe","Scotland":"Europe","Wales":"Europe","Northern Ireland":"Europe",
+  "Czech Republic":"Europe","Türkiye":"Europe","Georgia":"Europe",
   "Uruguay":"Latin/South America","Uzbekistan":"Asia","Venezuela":"Latin/South America","Vietnam":"Asia",
 };
 // Raw country tokens (and spellings/abbreviations) seen in job locations,

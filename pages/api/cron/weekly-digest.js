@@ -4,6 +4,7 @@
 // isn't sent in two consecutive digests; skips users with nothing new.
 import { supabaseAdmin } from "../../../lib/supabaseAdmin";
 import { isSafeMode } from "../../../lib/safeMode";
+import { digestsDisabled } from "../../../lib/digests";
 import { fetchAllJobs } from "../../../lib/atsLite";
 import { asAlertArray, alertHasCriteria, jobMatchesAnyAlert } from "../../../lib/matchAlert";
 import { sendWeeklyDigest } from "../../../lib/resend";
@@ -25,6 +26,8 @@ export default async function handler(req, res) {
   if (secret && !authorized) return res.status(401).json({ error: "unauthorized" });
   // Egress safe mode: skip this run entirely (it reads every digest subscriber's profile keys).
   if (isSafeMode()) return res.status(200).json({ ok: true, skipped: "safe-mode" });
+  // Admin paused digest emails from the Tools tab → skip (no sends, no DB reads).
+  if (digestsDisabled()) return res.status(200).json({ ok: true, skipped: "digests-disabled" });
 
   const base = process.env.NEXT_PUBLIC_SITE_URL || "https://mainquestjobs.com";
   const started = Date.now();

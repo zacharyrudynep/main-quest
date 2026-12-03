@@ -328,6 +328,7 @@ export default function Admin() {
 
               {tab === "tools" && (
                 <>
+                  <DigestTogglePanel />
                   <PolicyEmailPanel />
                   <StudentCodePanel />
                 </>
@@ -484,6 +485,43 @@ function Kpis({ items }) {
     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(150px,1fr))", gap: 12, marginBottom: 20 }}>
       {items.map((it, i) => <KpiBox key={i} label={it[0]} value={it[1]} sub={it[2]} accent={it[3]} tip={it[4]} />)}
     </div>
+  );
+}
+// Pause / resume the weekly digest emails (writes a server flag the digest cron checks).
+function DigestTogglePanel() {
+  const [off, setOff] = useState(null); // null = loading
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const tok = async () => { const { data } = await supabase.auth.getSession(); return data && data.session && data.session.access_token; };
+  useEffect(() => { (async () => {
+    try { const t = await tok(); const r = await fetch("/api/admin/digests", { headers: { Authorization: `Bearer ${t}` } }); if (r.ok) { const j = await r.json(); setOff(!!j.disabled); } else setErr("Couldn't load status."); }
+    catch (e) { setErr("Couldn't load status."); }
+  })(); }, []);
+  const toggle = async () => {
+    setBusy(true); setErr("");
+    try {
+      const t = await tok();
+      const r = await fetch("/api/admin/digests", { method: "POST", headers: { Authorization: `Bearer ${t}`, "Content-Type": "application/json" }, body: JSON.stringify({ disabled: !off }) });
+      const j = await r.json().catch(() => ({}));
+      if (r.ok) setOff(!!j.disabled); else setErr(j.error || "Couldn't update.");
+    } catch (e) { setErr("Couldn't update."); }
+    setBusy(false);
+  };
+  return (
+    <Panel title="Weekly digest emails">
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 14, flexWrap: "wrap" }}>
+        <div style={{ fontSize: 12.5, color: "rgba(244,237,216,.65)", lineHeight: 1.55, maxWidth: 480 }}>
+          {off == null ? "Checking…" : off
+            ? "Digests are PAUSED — the weekly digest cron skips its run, so no emails are sent and no database/egress is used until you resume."
+            : "Digests are ON. Pause them to stop all weekly digest sends (and their resource use) while you investigate."}
+          {err && <span style={{ color: "#e07060" }}> · {err}</span>}
+        </div>
+        <button onClick={toggle} disabled={busy || off == null}
+          style={{ background: off ? "rgba(126,207,179,.12)" : "rgba(232,97,58,.12)", border: `1px solid ${off ? "rgba(126,207,179,.4)" : "rgba(232,97,58,.4)"}`, color: off ? "#7ecfb3" : "#e8613a", padding: "10px 18px", borderRadius: 8, fontSize: 13, fontWeight: 700, fontFamily: "'Cinzel',serif", cursor: (busy || off == null) ? "default" : "pointer", opacity: (busy || off == null) ? .5 : 1, whiteSpace: "nowrap" }}>
+          {off == null ? "…" : off ? "Resume digests" : "Pause digests"}
+        </button>
+      </div>
+    </Panel>
   );
 }
 function Panel({ title, children, accent }) {
