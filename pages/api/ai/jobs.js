@@ -19,9 +19,16 @@ export default async function handler(req, res) {
         const { data } = await supabaseAdmin.from("ai_jobs").select("id,kind,job_key,status,error,result,seen,created_at").eq("id", id).eq("user_id", uid).maybeSingle();
         return res.status(200).json({ job: data || null });
       }
+      // The client poller only cares about jobs it hasn't acknowledged yet: it pulses on
+      // done-and-unseen and keeps polling while anything is pending. Returning ONLY unseen
+      // rows (+ minimal columns) means an idle user — which is almost everyone, almost
+      // always — gets an empty array instead of 20 full rows every poll. That, plus the
+      // client backing off when idle, is what stops this endpoint from dominating egress.
       const { data } = await supabaseAdmin
-        .from("ai_jobs").select("id,kind,job_key,status,error,seen,created_at")
-        .eq("user_id", uid).order("created_at", { ascending: false }).limit(20);
+        .from("ai_jobs").select("id,kind,status")
+        .eq("user_id", uid).eq("seen", false)
+        .in("status", ["pending", "done", "error"])
+        .order("created_at", { ascending: false }).limit(20);
       return res.status(200).json({ jobs: data || [] });
     }
 

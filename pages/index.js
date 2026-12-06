@@ -3768,7 +3768,7 @@ function TailorResume({job,profile,missingSkills,wide}){
       if(!token){setErr("Please sign in.");setBusy(false);return;}
       const r=await fetch("/api/ai/tailor-resume",{method:"POST",headers:{"Content-Type":"application/json",Authorization:`Bearer ${token}`},body:JSON.stringify({resumeText:profile.resumeText,keywords:[...sel],job:{title:job.title,company:job.company,location:job.location||"",url:job.url||"",requirements:job.requirements,responsibilities:job.responsibilities}})});
       const j=await r.json().catch(()=>({}));
-      if(r.status===202&&j.jobId){ if(typeof j.remaining==="number")setRemaining(j.remaining); pollJob(j.jobId); return; }
+      if(r.status===202&&j.jobId){ if(typeof j.remaining==="number")setRemaining(j.remaining); try{window.dispatchEvent(new Event("mq-ai-job-started"));}catch(e){} pollJob(j.jobId); return; }
       if(!r.ok){setErr(j.error||"Something went wrong. Try again.");setBusy(false);return;}
       setMd(j.resume);if(j.docxB64)setDocxB64(j.docxB64);if(typeof j.remaining==="number")setRemaining(j.remaining);track("resume_tailor",{company:job.company,meta:{keywords:[...sel].length,formatted:!!j.docxB64}});
     }catch(e){setErr("Something went wrong. Try again.");}
@@ -5078,21 +5078,39 @@ export default function App() {
   const [aiPulse,setAiPulse]=useState({resume:false,interview:false});
   const aiPollRef=useRef(null);
   useEffect(()=>{
-    if(!user||!user.id){ if(aiPollRef.current){clearInterval(aiPollRef.current);aiPollRef.current=null;} setAiPulse({resume:false,interview:false}); return; }
+    if(!user||!user.id){ if(aiPollRef.current){clearTimeout(aiPollRef.current);aiPollRef.current=null;} setAiPulse({resume:false,interview:false}); return; }
     let alive=true;
+    // Adaptive, visibility-gated poll. The server now returns only UNSEEN jobs, so when the
+    // user has nothing cooking (the usual case) this comes back empty and we back off hard.
+    // We poll fast ONLY while a job is actually pending, never while the tab is hidden, and
+    // kick an immediate check when a background job starts or the tab regains focus. This
+    // replaces the old fixed 7s interval that hit /auth/v1/user + /rest/v1/ai_jobs forever
+    // for every signed-in user — the single biggest remaining Supabase egress source.
+    const ACTIVE_MS=8000, IDLE_MS=60000;
+    const schedule=(ms)=>{ if(!alive)return; if(aiPollRef.current)clearTimeout(aiPollRef.current); aiPollRef.current=setTimeout(tick,ms); };
     const check=async()=>{
       try{
         const {data}=await supabase.auth.getSession();
-        const tk=data&&data.session&&data.session.access_token; if(!tk)return;
+        const tk=data&&data.session&&data.session.access_token; if(!tk)return false;
         const r=await fetch("/api/ai/jobs",{headers:{Authorization:`Bearer ${tk}`}});
-        const j=await r.json().catch(()=>({})); if(!alive||!Array.isArray(j.jobs))return;
+        const j=await r.json().catch(()=>({})); if(!alive||!Array.isArray(j.jobs))return false;
         const done=j.jobs.filter(x=>x.status==="done"&&!x.seen);
-        setAiPulse({resume:done.some(x=>x.kind==="resume"),interview:done.some(x=>x.kind==="interview")});
-      }catch(e){}
+        const next={resume:done.some(x=>x.kind==="resume"),interview:done.some(x=>x.kind==="interview")};
+        setAiPulse(p=>(p.resume===next.resume&&p.interview===next.interview)?p:next);
+        return j.jobs.some(x=>x.status==="pending"); // stay in fast cadence while waiting on a job
+      }catch(e){ return false; }
     };
-    check();
-    aiPollRef.current=setInterval(check,7000);
-    return ()=>{ alive=false; if(aiPollRef.current){clearInterval(aiPollRef.current);aiPollRef.current=null;} };
+    const tick=async()=>{
+      if(typeof document!=="undefined"&&document.hidden){ schedule(IDLE_MS); return; } // paused in background tabs
+      const pending=await check();
+      schedule(pending?ACTIVE_MS:IDLE_MS);
+    };
+    const onVis=()=>{ if(typeof document!=="undefined"&&!document.hidden){ if(aiPollRef.current)clearTimeout(aiPollRef.current); tick(); } };
+    const onStart=()=>{ if(aiPollRef.current)clearTimeout(aiPollRef.current); tick(); }; // a background job just started → check now
+    if(typeof document!=="undefined") document.addEventListener("visibilitychange",onVis);
+    if(typeof window!=="undefined") window.addEventListener("mq-ai-job-started",onStart);
+    tick();
+    return ()=>{ alive=false; if(aiPollRef.current){clearTimeout(aiPollRef.current);aiPollRef.current=null;} if(typeof document!=="undefined")document.removeEventListener("visibilitychange",onVis); if(typeof window!=="undefined")window.removeEventListener("mq-ai-job-started",onStart); };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   },[user&&user.id]);
   const markAiSeen=async(kind)=>{
