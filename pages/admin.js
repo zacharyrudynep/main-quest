@@ -508,12 +508,12 @@ function DigestTogglePanel() {
     setBusy(false);
   };
   return (
-    <Panel title="Weekly digest emails">
+    <Panel title="Alert & digest emails">
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 14, flexWrap: "wrap" }}>
         <div style={{ fontSize: 12.5, color: "rgba(244,237,216,.65)", lineHeight: 1.55, maxWidth: 480 }}>
           {off == null ? "Checking…" : off
-            ? "Digests are PAUSED — the weekly digest cron skips its run, so no emails are sent and no database/egress is used until you resume."
-            : "Digests are ON. Pause them to stop all weekly digest sends (and their resource use) while you investigate."}
+            ? "PAUSED — the weekly digest, job-match alerts, and instant alerts all skip their runs, so no alert or digest emails are sent (and no egress is used) until you resume. Sign-up and login emails are unaffected."
+            : "ON. Pause to stop ALL job-alert and digest emails (weekly digest + match + instant) while you investigate. Sign-up and login emails keep working."}
           {err && <span style={{ color: "#e07060" }}> · {err}</span>}
         </div>
         <button onClick={toggle} disabled={busy || off == null}

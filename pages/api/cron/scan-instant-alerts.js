@@ -1,5 +1,6 @@
 import { supabaseAdmin } from "../../../lib/supabaseAdmin";
 import { isSafeMode } from "../../../lib/safeMode";
+import { digestsDisabled } from "../../../lib/digests";
 import { effectiveTier } from "../../../lib/entitlements";
 import { fetchAllJobs } from "../../../lib/atsLite";
 import { asAlertArray, alertHasCriteria, jobMatchesAnyAlert } from "../../../lib/matchAlert";
@@ -24,6 +25,8 @@ export default async function handler(req, res){
   if(secret && !authorized) return res.status(401).json({ error: "unauthorized" });
   // Egress safe mode: skip this run entirely (it reads every eligible user's profile keys).
   if (isSafeMode()) return res.status(200).json({ ok: true, skipped: "safe-mode" });
+  // Admin paused alert + digest emails from the Tools tab → skip (no instant-alert sends).
+  if (digestsDisabled()) return res.status(200).json({ ok: true, skipped: "emails-paused" });
 
   const base = process.env.NEXT_PUBLIC_SITE_URL || "https://mainquestjobs.com";
   const started = Date.now();
