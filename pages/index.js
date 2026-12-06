@@ -324,7 +324,7 @@ const COUNTRY_CONTINENT = {
   "Croatia":"Europe","Cyprus":"Europe","Czechia":"Europe","Denmark":"Europe","Ecuador":"Latin/South America",
   "Egypt":"Africa","Estonia":"Europe","Ethiopia":"Africa","Finland":"Europe","France":"Europe",
   "Georgia (country)":"Asia","Germany":"Europe","Ghana":"Africa","Greece":"Europe","Guatemala":"Latin/South America",
-  "Hong Kong":"Asia","Hungary":"Europe","Iceland":"Europe","India":"Asia","Indonesia":"Asia","Ireland":"Europe",
+  "Hong Kong":"Asia","Hungary":"Europe","Iceland":"Europe","India":"Asia","Indonesia":"Asia","Iran":"Asia","Ireland":"Europe",
   "Israel":"Asia","Italy":"Europe","Japan":"Asia","Jordan":"Asia","Kazakhstan":"Asia","Kenya":"Africa",
   "Kuwait":"Asia","Laos":"Asia","Latvia":"Europe","Lebanon":"Asia","Lithuania":"Europe","Luxembourg":"Europe",
   "Macau":"Asia","Malaysia":"Asia","Malta":"Europe","Mexico":"Latin/South America","Moldova":"Europe","Mongolia":"Asia",
