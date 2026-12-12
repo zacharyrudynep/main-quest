@@ -5,7 +5,9 @@
 import { supabaseAdmin } from "../../../lib/supabaseAdmin";
 import { isSafeMode } from "../../../lib/safeMode";
 import { digestsDisabled } from "../../../lib/digests";
-import { fetchAllJobs } from "../../../lib/atsLite";
+// Fresh jobs only (posted / first seen in the last 7 days), from the local board
+// snapshot — see lib/alertJobs.js for why this stops repeat alerts.
+import { freshBoardJobs } from "../../../lib/alertJobs";
 import { asAlertArray, alertHasCriteria, jobMatchesAnyAlert } from "../../../lib/matchAlert";
 import { sendWeeklyDigest } from "../../../lib/resend";
 import { heartbeat } from "../../../lib/heartbeat";
@@ -44,7 +46,12 @@ export default async function handler(req, res) {
     return res.status(200).json({ ok: true, users: 0, note: "no users opted into the weekly digest" });
     }
 
-    const jobs = await fetchAllJobs(base);
+    const fresh = freshBoardJobs();
+    if(!fresh){
+      await heartbeat("weekly-digest", false, "no local board snapshot yet — skipped");
+      return res.status(200).json({ ok: false, skipped: "no-snapshot" });
+    }
+    const jobs = fresh.jobs; // only jobs new within ALERT_FRESH_DAYS — old matches can never re-alert
 
     let sent = 0;
     for (const p of candidates) {

@@ -1,7 +1,9 @@
 import { supabaseAdmin } from "../../../lib/supabaseAdmin";
 import { isSafeMode } from "../../../lib/safeMode";
 import { digestsDisabled } from "../../../lib/digests";
-import { fetchAllJobs } from "../../../lib/atsLite";
+// Fresh jobs only (posted / first seen in the last 7 days), from the local board
+// snapshot — see lib/alertJobs.js for why this stops repeat alerts.
+import { freshBoardJobs } from "../../../lib/alertJobs";
 import { sendJobAlertEmail } from "../../../lib/resend";
 import { heartbeat } from "../../../lib/heartbeat";
 
@@ -33,7 +35,7 @@ export default async function handler(req, res){
     // Lightweight read: just the keys needed to decide and dedup.
     const { data: profiles, error } = await supabaseAdmin
       .from("profiles")
-      .select("id,name,notifyCompanies:data->notifyCompanies,emailJobAlerts:data->emailJobAlerts,notifications:data->notifications,emailedKeys:data->emailedKeys,seenInboxKeys:data->seenInboxKeys,inbox:data->inbox")
+      .select("id,name,notifyCompanies:data->notifyCompanies,emailJobAlerts:data->emailJobAlerts,notifications:data->notifications,emailedKeys:data->emailedKeys,seenInboxKeys:data->seenInboxKeys,inbox:data->inbox,followV2:data->followV2")
       // Only users who follow at least one company (filtered in the DB, so the heavy
       // dedup arrays of everyone else are never sent).
       .not("data->notifyCompanies", "is", null);
@@ -44,7 +46,12 @@ export default async function handler(req, res){
       return res.status(200).json({ ok: true, users: 0, note: "no users with company follows" });
     }
 
-    const jobs = await fetchAllJobs(base);
+    const fresh = freshBoardJobs();
+    if(!fresh){
+      await heartbeat("scan-alerts", false, "no local board snapshot yet — skipped");
+      return res.status(200).json({ ok: false, skipped: "no-snapshot" });
+    }
+    const jobs = fresh.jobs; // only jobs new within ALERT_FRESH_DAYS — old matches can never re-alert
 
     let emailedUsers = 0, totalNew = 0;
     for(const p of candidates){
@@ -68,6 +75,22 @@ export default async function handler(req, res){
         if(seenMatch.has(jobKey)) continue; // collapse same role across locations
         seenMatch.add(jobKey);
         allMatches.push({ jobKey, title: j.title, company: j.company, location: j.location || "", url: j.url || base });
+      }
+      // One-time quiet baseline per user after the switch to fresh-jobs-only alerts: record
+      // everything that matches right now as already seen/emailed (no inbox items, no
+      // email), so the first run on the new system can't re-send jobs from this week.
+      if(!p.followV2){
+        const { data: fr0 } = await supabaseAdmin.from("profiles").select("data").eq("id", p.id).single();
+        const fd0 = (fr0 && fr0.data && typeof fr0.data === "object") ? fr0.data : {};
+        const keys0 = allMatches.map(m => m.jobKey);
+        const inboxKeys0 = (fd0.inbox || []).map(n => n && n.jobKey).filter(Boolean);
+        await supabaseAdmin.from("profiles").update({ data: {
+          ...fd0,
+          followV2: true,
+          emailedKeys: [...new Set([...(fd0.emailedKeys || []), ...keys0].map(_nkFrom))].slice(-800),
+          seenInboxKeys: [...new Set([...(fd0.seenInboxKeys || []), ...inboxKeys0, ...keys0].map(_nkFrom))].slice(-1500),
+        } }).eq("id", p.id);
+        continue;
       }
       if(allMatches.length === 0) continue;
 

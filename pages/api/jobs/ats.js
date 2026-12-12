@@ -143,6 +143,24 @@ export default async function handler(req, res) {
       const picked = r.ok ? v.pick(raw) : null;
       const isValidShape = r.ok && Array.isArray(picked);
       if (isValidShape && !slugValid) { slugValid = true; validVia = v.url; }
+      // Paged feeds (SmartRecruiters, Rippling): keep requesting while the variant says
+      // there's another page, so big boards aren't cut off at the first 100 postings.
+      if (r.ok && jobs.length > 0 && typeof v.nextUrl === 'function') {
+        let page = 1, nextRaw = raw;
+        while (page < 15) {
+          const nu = v.nextUrl(nextRaw, jobs.length, page);
+          if (!nu) break;
+          try {
+            const r2 = await fetch(nu, { ...opts, signal: AbortSignal.timeout(20000) });
+            if (!r2.ok) break;
+            nextRaw = await r2.json();
+            const more = v.pick(nextRaw) || [];
+            if (!more.length) break;
+            jobs.push(...more);
+          } catch (e) { break; }
+          page++;
+        }
+      }
       attempts.push({ url: v.url, status, found: jobs.length, validShape: isValidShape });
       if (jobs.length > 0) {
         CACHE_HIT();
@@ -204,7 +222,9 @@ function buildVariants(platform, slug) {
       ];
     case 'smartrecruiters':
       return [
-        { url: `https://api.smartrecruiters.com/v1/companies/${slug}/postings?limit=100`, pick: d => d.content || [] },
+        // 100 per page max; totalFound tells us how many exist (Ubisoft has far more than 100).
+        { url: `https://api.smartrecruiters.com/v1/companies/${slug}/postings?limit=100`, pick: d => d.content || [],
+          nextUrl: (d, have) => (d && d.totalFound > have) ? `https://api.smartrecruiters.com/v1/companies/${slug}/postings?limit=100&offset=${have}` : null },
       ];
     case 'recruitee':
       return [
@@ -239,7 +259,8 @@ function buildVariants(platform, slug) {
       // totalPages }. Listings include title/department/location + apply URL, but
       // NOT full descriptions (those need a per-job details call we skip for now).
       return [
-        { url: `https://ats.rippling.com/api/v2/board/${slug}/jobs?page=0&pageSize=100`, pick: d => d.items || d.jobs || (Array.isArray(d) ? d : []) },
+        { url: `https://ats.rippling.com/api/v2/board/${slug}/jobs?page=0&pageSize=100`, pick: d => d.items || d.jobs || (Array.isArray(d) ? d : []),
+          nextUrl: (d, have, page) => (d && d.totalPages > page) ? `https://ats.rippling.com/api/v2/board/${slug}/jobs?page=${page}&pageSize=100` : null },
       ];
     case 'breezy':
       // BreezyHR public career feed. `{slug}.breezy.hr/json` returns an array of
@@ -283,14 +304,13 @@ function buildVariants(platform, slug) {
       ];
     }
     case 'teamtailor':
-      // TeamTailor public career-site feed. The keyless endpoint the career-site
-      // frontend uses returns published jobs with descriptions. Custom domains are
-      // common, so we try the {slug}.teamtailor.com host. NOTE: this is an
-      // undocumented public feed (the official API needs a key), so it's the most
-      // likely of our platforms to shift — verify via /verify before relying on it.
+      // TeamTailor's JSON API (/api/v1/jobs) requires a private API key and fails for
+      // us, so those studios returned nothing. Every TeamTailor career site publishes a
+      // public RSS feed instead, with title, link, real pubDate, full description,
+      // locations and department. Custom domains are common, so try both hosts.
       return [
-        { url: `https://${slug}.teamtailor.com/api/v1/jobs?include=locations,department&page[size]=100`, pick: d => (d && d.data) ? d.data : [] },
-        { url: `https://career.${slug}.com/api/v1/jobs?include=locations,department&page[size]=100`, pick: d => (d && d.data) ? d.data : [] },
+        { url: `https://${slug}.teamtailor.com/jobs.rss`, pick: d => extractTeamtailorRss(d) },
+        { url: `https://career.${slug}.com/jobs.rss`, pick: d => extractTeamtailorRss(d) },
       ];
     default:
       return null;
@@ -338,4 +358,36 @@ function extractBamboo(d) {
     if (m) { try { return JSON.parse(m[1]); } catch { return []; } }
   }
   return d.result || [];
+}
+
+// Parse a TeamTailor career-site RSS feed into plain job objects.
+function extractTeamtailorRss(d) {
+  const xml = (d && d.__html) ? d.__html : (typeof d === 'string' ? d : '');
+  if (!xml || !/<rss[\s>]/i.test(xml)) return null; // not a feed → let the next variant try
+  const unCdata = s => String(s || '').replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').trim();
+  const decode = s => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+  const tag = (block, name) => {
+    const m = block.match(new RegExp(`<${name}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${name}>`, 'i'));
+    return m ? unCdata(m[1]) : '';
+  };
+  const jobs = [];
+  for (const b of (xml.match(/<item[\s>][\s\S]*?<\/item>/gi) || [])) {
+    const locs = (b.match(/<tt:location[\s>][\s\S]*?<\/tt:location>/gi) || []).map(l => ({
+      name: decode(tag(l, 'tt:name')), city: decode(tag(l, 'tt:city')), country: decode(tag(l, 'tt:country')),
+    }));
+    const link = decode(tag(b, 'link'));
+    const idm = link.match(/\/jobs\/(\d+)/);
+    jobs.push({
+      id: idm ? idm[1] : (tag(b, 'guid') || link),
+      title: decode(tag(b, 'title')),
+      link,
+      pubDate: tag(b, 'pubDate'),
+      description: decode(tag(b, 'description')),
+      department: decode(tag(b, 'tt:department')),
+      role: decode(tag(b, 'tt:role')),
+      remoteStatus: tag(b, 'remoteStatus'),
+      locations: locs,
+    });
+  }
+  return jobs;
 }
