@@ -33,6 +33,15 @@ const securityHeaders = [
 
 const nextConfig = {
   reactStrictMode: true,
+  // Server libs (snapshot store, safe mode, egress meter) read/write files with `fs`.
+  // Pages that borrow small helpers from them pull those modules into the browser
+  // bundle, where `fs` doesn't exist — give the browser build an empty module instead.
+  // (The fs code itself only ever runs on the server.)
+  turbopack: {
+    resolveAlias: {
+      fs: { browser: "./lib/empty.js" },
+    },
+  },
   poweredByHeader: false,
   // Standalone output only off-Vercel (Vercel errors on it; Coolify/Docker needs it).
   ...(process.env.VERCEL ? {} : { output: "standalone" }),
