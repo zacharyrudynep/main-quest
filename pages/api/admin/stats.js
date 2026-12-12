@@ -50,7 +50,13 @@ export default async function handler(req, res) {
     const premMap = {};
     const segmentCounts = {}, heardCounts = {}, studentTrialUsers = { count: 0 };
     try {
-      const { data: profs } = await supabaseAdmin.from("profiles").select("id,data,is_premium").limit(100000);
+      // Only the handful of fields these counters use — NOT the whole data blob (which
+      // carries every user's résumé text, inbox and dedup arrays). Résumé presence is
+      // judged by resumeFileName, so pasted-text-only résumés aren't counted.
+      const { data: rows } = await supabaseAdmin.from("profiles")
+        .select("id,is_premium,resumeFileName:data->>resumeFileName,role:data->role,experience:data->experience,skills:data->skills,segment:data->segment,heardAbout:data->heardAbout,studentTrialRedeemed:data->studentTrialRedeemed")
+        .limit(100000);
+      const profs = (rows || []).map(r => ({ id: r.id, is_premium: r.is_premium, data: r }));
       activeUsers = (profs || []).length;
       for (const p of profs || []) {
         premMap[p.id] = !!p.is_premium;

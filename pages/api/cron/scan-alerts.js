@@ -33,7 +33,10 @@ export default async function handler(req, res){
     // Lightweight read: just the keys needed to decide and dedup.
     const { data: profiles, error } = await supabaseAdmin
       .from("profiles")
-      .select("id,name,notifyCompanies:data->notifyCompanies,emailJobAlerts:data->emailJobAlerts,notifications:data->notifications,emailedKeys:data->emailedKeys,seenInboxKeys:data->seenInboxKeys,inbox:data->inbox");
+      .select("id,name,notifyCompanies:data->notifyCompanies,emailJobAlerts:data->emailJobAlerts,notifications:data->notifications,emailedKeys:data->emailedKeys,seenInboxKeys:data->seenInboxKeys,inbox:data->inbox")
+      // Only users who follow at least one company (filtered in the DB, so the heavy
+      // dedup arrays of everyone else are never sent).
+      .not("data->notifyCompanies", "is", null);
     if(error) throw error;
     const candidates = (profiles || []).filter(p => Array.isArray(p.notifyCompanies) && p.notifyCompanies.length > 0);
     if(candidates.length === 0){
@@ -51,6 +54,7 @@ export default async function handler(req, res){
 
       const followed = (p.notifyCompanies || []).map(c => String(c).toLowerCase());
       const emailedKeys = new Set((p.emailedKeys || []).map(_nkFrom));
+      const emailedBefore = emailedKeys.size;
       const inbox = p.inbox || [];
       const seenKeys = new Set((p.seenInboxKeys || []).map(_nkFrom));
       inbox.forEach(n => n.jobKey && seenKeys.add(_nkFrom(n.jobKey)));
@@ -87,7 +91,9 @@ export default async function handler(req, res){
         : [];
       totalNew += allMatches.length;
 
-      if(emailOn || candidateInbox.length){
+      // Only re-read + write when something new happened (an email went out or there are
+      // unseen inbox items) — not on every run just because email alerts are on.
+      if(emailedKeys.size !== emailedBefore || candidateInbox.length){
         // Re-read this ONE user's full data so the write preserves everything else AND
         // so a clear/dismiss that happened mid-scan isn't clobbered: rebuild the seen-set
         // from the FRESH data and drop anything already seen/cleared before writing.

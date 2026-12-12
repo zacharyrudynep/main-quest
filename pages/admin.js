@@ -47,7 +47,7 @@ export default function Admin() {
     })();
   }, [tab, engStatus]); // idle | loading | ready | error
 
-  // Live & Visits — refreshes every 20s while the Engagement tab is open.
+  // Live & Visits — refreshes every 60s while the Engagement tab is open and visible.
   useEffect(() => {
     if (tab !== "engagement") return;
     let alive = true;
@@ -62,7 +62,8 @@ export default function Admin() {
       } catch (e) {}
     };
     pull();
-    const id = setInterval(pull, 20000);
+    // 60s (server caches for 60s anyway); skipped while the admin tab is in the background.
+    const id = setInterval(() => { if (!document.hidden) pull(); }, 60000);
     return () => { alive = false; clearInterval(id); };
   }, [tab]);
 

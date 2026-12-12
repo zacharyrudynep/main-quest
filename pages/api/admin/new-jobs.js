@@ -6,6 +6,9 @@
 // once first-seen has dated them.
 import zlib from "zlib";
 import { supabaseAdmin } from "../../../lib/supabaseAdmin";
+// Local snapshot + first-seen registry (no multi-MB Supabase read per tab open).
+import { getSnapshot } from "../../../lib/snapshotStore";
+import { getLocalFirstSeenKeys } from "../../../lib/firstSeen";
 
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || "").toLowerCase();
 const WINDOW_DAYS = 30;
@@ -22,8 +25,9 @@ export default async function handler(req, res) {
     if (ue || !email || email !== ADMIN_EMAIL) return res.status(403).json({ error: "forbidden" });
 
     // Current board snapshot.
-    const { data: live } = await supabaseAdmin.from("job_cache").select("data,updated_at").eq("id", "live").single();
-    const gz = live && live.data && live.data.gz;
+    const local = getSnapshot();
+    const live = local ? { updated_at: new Date(local.updatedAt).toISOString() } : null;
+    const gz = local && local.gz;
     if (!gz) return res.status(200).json({ generatedAt: new Date().toISOString(), windowDays: WINDOW_DAYS, total: 0, counts: { today: 0, week: 0, dated: 0 }, jobs: [], note: "no snapshot yet" });
     let map;
     try { map = JSON.parse(zlib.gunzipSync(Buffer.from(gz, "base64"), { maxOutputLength: 80 * 1024 * 1024 }).toString("utf8")); }
@@ -32,8 +36,7 @@ export default async function handler(req, res) {
     // Which keys were dated by the first-seen tracker (stamp > 0) vs. a real ATS date.
     const firstSeen = new Set();
     try {
-      const { data: seen } = await supabaseAdmin.from("job_cache").select("data").eq("id", "job_seen").single();
-      const keys = (seen && seen.data && seen.data.keys) || {};
+      const keys = getLocalFirstSeenKeys() || {};
       for (const k in keys) { const e = keys[k]; if (Array.isArray(e) && e[0] > 0) firstSeen.add(k); }
     } catch (e) { /* registry optional */ }
 

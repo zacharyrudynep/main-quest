@@ -32,18 +32,30 @@ export default async function handler(req, res){
   const started = Date.now();
 
   try{
-    // Lightweight read: just the alert/delivery/dedup keys + tier inputs.
-    const { data: profiles, error } = await supabaseAdmin
+    // Phase 1 — tiny read for EVERY user: only tier inputs + alert criteria. The heavy
+    // dedup arrays (inbox, seenInboxKeys up to 1500, emailedKeys up to 800) used to be
+    // pulled for every profile every 15 min, which was a large share of egress.
+    const { data: lite, error } = await supabaseAdmin
       .from("profiles")
-      .select("id,name,is_premium,plan,jobAlerts:data->jobAlerts,emailJobAlerts:data->emailJobAlerts,notifications:data->notifications,emailedKeys:data->emailedKeys,seenInboxKeys:data->seenInboxKeys,inbox:data->inbox,premiumUntil:data->premiumUntil,studentTrialRedeemed:data->studentTrialRedeemed");
+      .select("id,is_premium,plan,jobAlerts:data->jobAlerts,premiumUntil:data->premiumUntil,studentTrialRedeemed:data->studentTrialRedeemed");
     if(error) throw error;
-    const candidates = (profiles || []).filter(p =>
+    const eligibleIds = (lite || []).filter(p =>
       effectiveTier({ is_premium: p.is_premium, plan: p.plan, data: { premiumUntil: p.premiumUntil, studentTrialRedeemed: p.studentTrialRedeemed } }).isPlus
       && alertHasCriteria(p.jobAlerts)
-    );
-    if(candidates.length === 0){
+    ).map(p => p.id);
+    if(eligibleIds.length === 0){
       await heartbeat("scan-instant-alerts", true, "no premium users with alerts");
       return res.status(200).json({ ok: true, users: 0, note: "no premium users with alerts" });
+    }
+    // Phase 2 — the dedup keys, ONLY for eligible Plus+ users (chunked to keep URLs short).
+    const candidates = [];
+    for(let i = 0; i < eligibleIds.length; i += 100){
+      const { data: chunk, error: e2 } = await supabaseAdmin
+        .from("profiles")
+        .select("id,name,jobAlerts:data->jobAlerts,emailJobAlerts:data->emailJobAlerts,notifications:data->notifications,emailedKeys:data->emailedKeys,seenInboxKeys:data->seenInboxKeys,inbox:data->inbox")
+        .in("id", eligibleIds.slice(i, i + 100));
+      if(e2) throw e2;
+      candidates.push(...(chunk || []));
     }
 
     const jobs = await fetchAllJobs(base);
@@ -56,6 +68,7 @@ export default async function handler(req, res){
 
       const alerts = asAlertArray(p.jobAlerts);
       const emailedKeys = new Set((p.emailedKeys || []).map(_nkFrom));
+      const emailedBefore = emailedKeys.size;
       const inbox = p.inbox || [];
       const seenKeys = new Set((p.seenInboxKeys || []).map(_nkFrom));
       inbox.forEach(n => n.jobKey && seenKeys.add(_nkFrom(n.jobKey)));
@@ -91,7 +104,11 @@ export default async function handler(req, res){
         : [];
       totalNew += allMatches.length;
 
-      if(emailOn || candidateInbox.length){
+      // Only touch the DB when there's genuinely something new to record (an email just
+      // went out, or there are unseen inbox items). Previously this re-read the user's
+      // FULL profile every run whenever email alerts were on, even with nothing new.
+      const emailedNow = emailedKeys.size !== emailedBefore;
+      if(emailedNow || candidateInbox.length){
         // Re-read this ONE user's full data so the write preserves everything else AND
         // so a clear/dismiss that happened mid-scan isn't clobbered: rebuild the seen-set
         // from the FRESH data and drop anything already seen/cleared before writing.

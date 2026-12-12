@@ -83,6 +83,23 @@ export default function BreakGlass() {
               </div>
               {msg && <div style={{ marginTop: 10, color: "#e07060", fontSize: 13 }}>{msg}</div>}
             </div>
+            {state?.egress && (() => {
+              const e = state.egress;
+              const bar = (used, cap) => { const p = Math.min(100, Math.round((used / (cap || 1)) * 100)); return <div style={{ height: 6, background: "rgba(244,237,216,.08)", borderRadius: 4, overflow: "hidden", marginTop: 4 }}><div style={{ width: p + "%", height: "100%", background: p >= 100 ? "#e8613a" : p >= 75 ? "#f0d080" : "#7ecfb3" }} /></div>; };
+              return <div style={{ ...box, marginBottom: 14 }}>
+                <div style={{ fontSize: 13, color: "rgba(244,237,216,.6)", marginBottom: 8 }}>Server egress budget</div>
+                <div style={{ fontSize: 12 }}>Today (UTC {e.day}): <b>{e.dayMB} MB</b> / {e.dailyBudgetMB} MB</div>
+                {bar(e.dayMB, e.dailyBudgetMB)}
+                <div style={{ fontSize: 12, marginTop: 10 }}>Billing cycle (since {e.cycleStart}): <b>{e.cycleMB} MB</b> / {e.cycleBudgetMB} MB</div>
+                {bar(e.cycleMB, e.cycleBudgetMB)}
+                {e.trip && <div style={{ marginTop: 10, fontSize: 12, color: "#e8613a" }}>Safe mode was turned on automatically: {e.trip.reason === "daily" ? "daily" : "billing-cycle"} budget exceeded. It turns itself off when the {e.trip.reason === "daily" ? "UTC day" : "cycle"} rolls over.</div>}
+                {e.override && <div style={{ marginTop: 10, fontSize: 12, color: "#f0d080" }}>Budget override active until the {e.override.reason === "daily" ? "UTC day" : "cycle"} rolls over.</div>}
+                {e.top && e.top.length > 0 && <div style={{ marginTop: 10, fontSize: 11, color: "rgba(244,237,216,.5)", lineHeight: 1.7 }}>
+                  Biggest this cycle: {e.top.slice(0, 6).map(x => `${x.kind} ${x.mb} MB`).join(" · ")}
+                </div>}
+                <div style={{ marginTop: 8, fontSize: 11, color: "rgba(244,237,216,.35)" }}>Counts server-side Supabase traffic only; browser sign-in/profile loads are not included.</div>
+              </div>;
+            })()}
             <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
               <a href="/?guest=1" style={{ textDecoration: "none", color: "#c9a84c", fontSize: 13, border: "1px solid rgba(201,168,76,.25)", borderRadius: 8, padding: "9px 14px" }}>Open board (guest) →</a>
               <a href="/verify" style={{ textDecoration: "none", color: "#c9a84c", fontSize: 13, border: "1px solid rgba(201,168,76,.25)", borderRadius: 8, padding: "9px 14px" }}>ATS verify →</a>

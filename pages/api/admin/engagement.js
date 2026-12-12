@@ -17,6 +17,9 @@ function dauRanges(dayVisitors) {
 }
 
 // Owner-only engagement metrics, computed natively from the events table.
+// Cached 5 min: it scans the whole events table, and reopening the tab re-requests it.
+const CACHE_MS = 5 * 60 * 1000;
+let _cache = { at: 0, body: null };
 export default async function handler(req, res) {
   try {
     const auth = req.headers.authorization || "";
@@ -27,6 +30,7 @@ export default async function handler(req, res) {
     const em = ((u && u.user && u.user.email) || "").toLowerCase();
     if (ue || !em || em !== ADMIN_EMAIL) return res.status(403).json({ error: "forbidden" });
 
+    if (_cache.body && Date.now() - _cache.at < CACHE_MS) return res.status(200).json(_cache.body);
     // Pull events that carry a visitor id.
     const { data: evs } = await supabaseAdmin.from("events").select("visitor,created_at,meta").not("visitor", "is", null).limit(200000);
 
@@ -117,7 +121,7 @@ export default async function handler(req, res) {
       .map((c) => ({ country: c, count: countryVisitors[c].size }))
       .sort((a, b) => b.count - a.count).slice(0, 30);
     const geoKnown = topCountries.reduce((s, x) => s + x.count, 0);
-    res.status(200).json({
+    const body = {
       generatedAt: new Date().toISOString(),
       dau: dauSeries.length ? dauSeries[dauSeries.length - 1].count : 0,
       avgDau, wau, mau,
@@ -129,7 +133,9 @@ export default async function handler(req, res) {
       dauSeries: dauRanges(dayVisitors), newReturning, retention,
       visitorSplit, signedInVisitors, guestVisitors,
       pageSplit, landingVisitors, boardVisitors,
-    });
+    };
+    _cache = { at: Date.now(), body };
+    res.status(200).json(body);
   } catch (e) {
     res.status(500).json({ error: "server error", detail: String((e && e.message) || e) });
   }

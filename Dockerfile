@@ -58,6 +58,10 @@ COPY --from=builder /app/public ./public
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 
+# Persistent state dir (mount a Coolify volume at /data). Created + owned here so a new
+# named volume inherits nextjs ownership and the app can write its snapshot, safe-mode
+# flag and egress counters there.
+RUN mkdir -p /data && chown nextjs:nodejs /data
 USER nextjs
 EXPOSE 3000
 CMD ["node", "server.js"]

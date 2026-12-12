@@ -16,6 +16,9 @@ const addDays = (dayStr, n) => { const d = new Date(dayStr + "T00:00:00Z"); d.se
 const LIVE_MS = 3 * 60 * 1000;          // "on the site now" = an event in the last 3 min
 const SESSION_GAP_MS = 30 * 60 * 1000;  // a >30 min gap starts a new visit
 const WINDOW_DAYS = 35;
+// The panel polls; the full 35-day event scan is cached so it runs at most once a minute.
+const CACHE_MS = 60 * 1000;
+let _cache = { at: 0, body: null };
 
 export default async function handler(req, res) {
   try {
@@ -28,6 +31,7 @@ export default async function handler(req, res) {
     if (ue || !em || em !== ADMIN_EMAIL) return res.status(403).json({ error: "forbidden" });
 
     const now = Date.now();
+    if (_cache.body && now - _cache.at < CACHE_MS) return res.status(200).json(_cache.body);
     const sinceIso = new Date(now - WINDOW_DAYS * 86400000).toISOString();
     const { data: evs } = await supabaseAdmin
       .from("events")
@@ -102,13 +106,15 @@ export default async function handler(req, res) {
       topUsers.push({ label, count });
     }
 
-    return res.status(200).json({
+    const body = {
       generatedAt: new Date().toISOString(),
       live: { now: liveNow, signedIn: liveSignedIn, guest: liveGuest, bots: liveBots },
       visits: { today: visitsToday, month: visitsMonth, botsToday, totalWindow: sessions.length, windowDays: WINDOW_DAYS },
       timeline,
       topUsers,
-    });
+    };
+    _cache = { at: now, body };
+    return res.status(200).json(body);
   } catch (e) {
     return res.status(500).json({ error: String((e && e.message) || e).slice(0, 200) });
   }
