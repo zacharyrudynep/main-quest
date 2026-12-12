@@ -9,7 +9,7 @@ import { applyFirstSeen } from "../../../lib/firstSeen";
 import { heartbeat } from "../../../lib/heartbeat";
 // Hand the fresh snapshot to the web server in-process so /api/jobs/cache serves it from
 // RAM with no Supabase read (this cron runs in the same Next process). See snapshotStore.
-import { setSnapshot } from "../../../lib/snapshotStore";
+import { setSnapshot, getSnapshot } from "../../../lib/snapshotStore";
 
 export const config = { maxDuration: 120 };
 
@@ -25,17 +25,27 @@ export default async function handler(req, res) {
     // Fetch one ATS feed's raw jobs through the site's own edge-cached proxy.
     const fetchRaw = async (platform, slug) => {
       const ctrl = new AbortController();
-      const t = setTimeout(() => ctrl.abort(), 28000);
+      // Paged feeds (and Workday's throttle retries) need longer than single-request ones.
+      const t = setTimeout(() => ctrl.abort(), /^(workday|dayforce|smartrecruiters|rippling)$/.test(platform) ? 90000 : 28000);
       try {
         const r = await fetch(`${base}/api/jobs/ats?platform=${platform}&slug=${encodeURIComponent(slug)}`, { signal: ctrl.signal });
-        if (!r.ok) return [];
+        // A failed fetch (throttled/down/timeout) THROWS so buildJobMap keeps that
+        // studio's jobs from the previous snapshot; only a real 200 counts as "0 jobs".
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
         const d = await r.json();
         return d.jobs || [];
-      } catch (e) { return []; }
-      finally { clearTimeout(t); }
+      } finally { clearTimeout(t); }
     };
 
-    const map = await buildJobMap({ fetchRaw, concurrency: 12 });
+    // Last good snapshot (local copy, no egress) — the fallback for feeds that fail.
+    let previous = null;
+    try {
+      const prev = getSnapshot();
+      if (prev && prev.gz) previous = JSON.parse(zlib.gunzipSync(Buffer.from(prev.gz, "base64"), { maxOutputLength: 80 * 1024 * 1024 }).toString("utf8"));
+    } catch (e) { previous = null; }
+    const failedFeeds = [];
+    const map = await buildJobMap({ fetchRaw, concurrency: 12, previous,
+      onFeedError: (platform, slug) => failedFeeds.push(`${platform}:${slug}`) });
     const companies = Object.keys(map).length;
     // Guard against a thin/broken build overwriting a good snapshot.
     if (companies < 40) {
@@ -60,8 +70,8 @@ export default async function handler(req, res) {
       .upsert({ id: "live", data: { gz }, updated_at: new Date().toISOString() }, { onConflict: "id" });
     if (error) return res.status(500).json({ ok: false, error: error.message, served: true });
 
-    await heartbeat("build-snapshot", true, `${companies} companies${stamped ? "" : " (unstamped)"}`);
-    return res.status(200).json({ ok: true, companies, stamped, bytes: gz.length, ms: Date.now() - started });
+    await heartbeat("build-snapshot", true, `${companies} companies${stamped ? "" : " (unstamped)"}${failedFeeds.length ? `, ${failedFeeds.length} feed(s) kept from last build` : ""}`);
+    return res.status(200).json({ ok: true, companies, stamped, bytes: gz.length, ms: Date.now() - started, keptFromLastBuild: failedFeeds });
   } catch (e) {
     await heartbeat("build-snapshot", false, e.message);
     return res.status(500).json({ ok: false, error: e.message });

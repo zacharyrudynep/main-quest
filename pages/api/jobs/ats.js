@@ -26,6 +26,15 @@ export default async function handler(req, res) {
   // Empty boards: cache for a shorter window so a newly posted job shows up sooner,
   // but still spare every visitor the (slow) full variant-probing round trip.
   const CACHE_EMPTY = () => setCache(600, 3600);
+  // The job site itself throttled us or errored (429 / 5xx / network) and we got nothing.
+  // That is NOT "this studio has no jobs" — answer 502 and never cache it, so the CDN
+  // doesn't serve "0 jobs" for an hour and the snapshot build keeps the last good jobs.
+  const upstreamFailed = (atts) => atts.length > 0 && atts.every(a => a.error || a.status === 429 || (a.status >= 500 && a.status < 600));
+  const UPSTREAM_UNAVAILABLE = (extra) => {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(502).json({ jobs: [], count: 0, platform, slug, slugValid: false, upstreamUnavailable: true,
+      note: 'The job site throttled or failed this request — try again shortly.', ...(extra || {}), ...(debug ? { attempts } : {}) });
+  };
 
   if (!platform || !slug) {
     res.setHeader('Cache-Control', 'no-store');
@@ -55,31 +64,60 @@ export default async function handler(req, res) {
   // it specially so we collect ALL postings, not just the first page.
   if (platform === 'workday') {
     const v = variants[0];
-    // Workday's edge is picky; a matching Referer/Accept-Language reduces blocks.
-    const wdHeaders = { ...headers, 'Content-Type': 'application/json', 'Accept-Language': 'en-US',
-      'Referer': (v.url || '').replace('/wday/cxs/', '/en-US/').replace(/\/jobs$/, '') };
-    try {
-      let offset = 0, all = [], total = null, pages = 0;
-      while (pages < 50) { // hard cap (1000 jobs) so we never loop forever
-        const body = { appliedFacets: {}, limit: 20, offset, searchText: '' };
-        const r = await fetch(v.url, { method: 'POST', headers: wdHeaders, body: JSON.stringify(body), signal: AbortSignal.timeout(20000) });
-        if (!r.ok) { attempts.push({ url: v.url, status: r.status, offset }); break; }
-        const raw = await r.json();
-        if (total === null) total = raw.total || 0;
-        const page = v.pick(raw) || [];
-        all = all.concat(page);
-        slugValid = true; validVia = v.url;
-        pages++; offset += 20;
-        if (page.length === 0 || all.length >= (total || 0)) break;
+    // Workday's bot protection throttles (HTTP 429) requests that look automated, so
+    // these look like the careers page's own XHR: browser UA, JSON accept, and the
+    // board's real Origin + Referer (https://{host}/en-US/{site}).
+    const host = (v.url.match(/^https:\/\/[^/]+/) || [''])[0];
+    const site = (v.url.match(/\/wday\/cxs\/[^/]+\/([^/]+)\/jobs$/) || [])[1] || '';
+    const wdHeaders = {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      'Accept': 'application/json',
+      'Accept-Language': 'en-US,en;q=0.9',
+      'Content-Type': 'application/json',
+      'Origin': host,
+      'Referer': `${host}/en-US/${site}`,
+    };
+    const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+    // One page, retrying throttles/server errors with back-off (honours Retry-After).
+    const getPage = async (offset) => {
+      for (let attempt = 0; attempt < 4; attempt++) {
+        let r;
+        try {
+          r = await fetch(v.url, { method: 'POST', headers: wdHeaders, body: JSON.stringify({ appliedFacets: {}, limit: 20, offset, searchText: '' }), signal: AbortSignal.timeout(20000) });
+        } catch (err) {
+          attempts.push({ url: v.url, offset, error: String(err.message || err).slice(0, 80) });
+          if (attempt < 3) { await sleep(1500 * (attempt + 1)); continue; }
+          return null;
+        }
+        if (r.ok) return await r.json();
+        attempts.push({ url: v.url, status: r.status, offset });
+        if ((r.status === 429 || r.status >= 500) && attempt < 3) {
+          const ra = Number(r.headers.get('retry-after'));
+          await sleep(Number.isFinite(ra) && ra > 0 ? Math.min(ra, 10) * 1000 : [1500, 4000, 8000][attempt]);
+          continue;
+        }
+        return null; // 4xx other than 429 → not retryable
       }
-      attempts.push({ url: v.url, status: 200, found: all.length, total });
-      if (all.length > 0) {
-        CACHE_HIT();
-        return res.status(200).json({ jobs: all, count: all.length, platform, slug, used: v.url, slugValid: true, ...(debug ? { attempts } : {}) });
-      }
-    } catch (err) {
-      attempts.push({ url: v.url, error: err.message.slice(0, 80) });
+      return null;
+    };
+    let offset = 0, all = [], total = null, pages = 0;
+    while (pages < 50) { // hard cap (1000 jobs) so we never loop forever
+      const raw = await getPage(offset);
+      if (!raw) break;                     // keep whatever we already collected
+      if (total === null) total = raw.total || 0;
+      const page = v.pick(raw) || [];
+      all = all.concat(page);
+      slugValid = true; validVia = v.url;
+      pages++; offset += 20;
+      if (page.length === 0 || all.length >= (total || 0)) break;
+      await sleep(250);                    // be gentle between pages
     }
+    attempts.push({ url: v.url, found: all.length, total, pages });
+    if (all.length > 0) {
+      CACHE_HIT();
+      return res.status(200).json({ jobs: all, count: all.length, platform, slug, used: v.url, slugValid: true, ...(total && all.length < total ? { partial: true, total } : {}), ...(debug ? { attempts } : {}) });
+    }
+    if (!slugValid && upstreamFailed(attempts.filter(a => a.found === undefined))) return UPSTREAM_UNAVAILABLE();
     CACHE_EMPTY();
     return res.status(200).json({ jobs: [], count: 0, platform, slug, slugValid,
       ...(slugValid ? { used: validVia, note: 'Slug is valid — board exists but has no open postings right now.' } : { note: 'Slug did not resolve to a valid job board.' }),
@@ -173,6 +211,7 @@ export default async function handler(req, res) {
 
   // No jobs returned. Report whether the slug itself is valid (exists but empty)
   // versus not found at all, so the verifier can tell the difference.
+  if (!slugValid && upstreamFailed(attempts)) return UPSTREAM_UNAVAILABLE();
   CACHE_EMPTY();
   return res.status(200).json({
     jobs: [],
