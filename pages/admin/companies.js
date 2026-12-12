@@ -9,7 +9,7 @@ import { supabase } from "../../lib/supabase";
 const GOLD = "#c9a84c";
 const G = "linear-gradient(135deg,#c9a84c,#e8613a)";
 const TIERS = ["", "AAA", "AA", "Indie", "Publishers", "Outsourcing"];
-const ATS_PLATFORMS = ["", "greenhouse", "lever", "ashby", "workable", "smartrecruiters", "recruitee", "applytojob", "bamboohr", "jobvite", "personio", "rippling", "breezy", "workday", "dayforce", "teamtailor"];
+const ATS_PLATFORMS = ["", "greenhouse", "lever", "ashby", "workable", "smartrecruiters", "recruitee", "applytojob", "bamboohr", "jobvite", "personio", "rippling", "breezy", "workday", "dayforce", "teamtailor", "hrmos", "paylocity"];
 const RI_MODES = [["none", "None"], ["link", "External link"], ["email", "Register by email"], ["contact", "Contact page"]];
 const INTERN = [["unknown", "Unknown"], ["yes", "Offers internships"], ["no", "No internships"]];
 

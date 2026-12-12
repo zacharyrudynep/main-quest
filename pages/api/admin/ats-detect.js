@@ -42,18 +42,25 @@ function targets() {
 }
 
 // Confirm a platform/slug through our own ATS proxy (same check as /verify).
+// Big paged boards (Workday, Dayforce, SmartRecruiters) can take well over a minute to
+// page through, so they get a longer wait; a timeout is reported as "slow", not invalid.
+const SLOW = new Set(["workday", "dayforce", "smartrecruiters"]);
 async function verify(platform, slug) {
   const q = `/api/jobs/ats?platform=${encodeURIComponent(platform)}&slug=${encodeURIComponent(slug)}&debug=1`;
   const bases = [`http://127.0.0.1:${process.env.PORT || 3000}`, process.env.NEXT_PUBLIC_SITE_URL || "https://mainquestjobs.com"];
+  const ms = SLOW.has(platform) ? 170000 : 45000;
+  let timedOut = false;
   for (const b of bases) {
     try {
-      const r = await fetch(b + q, { signal: AbortSignal.timeout(45000) });
+      const r = await fetch(b + q, { signal: AbortSignal.timeout(ms) });
       if (!r.ok) continue;
       const j = await r.json();
       return { valid: !!(j.slugValid || (j.jobs && j.jobs.length)), count: (j.jobs && j.jobs.length) || 0 };
-    } catch (e) { /* try next base */ }
+    } catch (e) {
+      if (e && (e.name === "TimeoutError" || e.name === "AbortError")) { timedOut = true; break; } // don't wait twice
+    }
   }
-  return { valid: false, count: 0 };
+  return { valid: false, count: 0, timeout: timedOut };
 }
 
 function start(resume) {

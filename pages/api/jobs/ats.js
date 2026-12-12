@@ -227,8 +227,19 @@ function buildVariants(platform, slug) {
           nextUrl: (d, have) => (d && d.totalFound > have) ? `https://api.smartrecruiters.com/v1/companies/${slug}/postings?limit=100&offset=${have}` : null },
       ];
     case 'recruitee':
+      // A slug containing a dot is a studio's own careers domain hosted on Recruitee
+      // (e.g. "careers.dovetailgames.com"); the same /api/offers/ endpoint lives there.
+      if (String(slug).includes('.')) {
+        return [{ url: `https://${String(slug).replace(/^https?:\/\//, '').replace(/\/+$/, '')}/api/offers/`, pick: d => d.offers || [] }];
+      }
       return [
         { url: `https://${slug}.recruitee.com/api/offers/`, pick: d => d.offers || [] },
+      ];
+    case 'hrmos':
+      // HRMOS (common in Japan) has no public JSON API, but its board page lists every
+      // open position as plain links in the HTML. Parsed by extractHrmos below.
+      return [
+        { url: `https://hrmos.co/pages/${encodeURIComponent(slug)}/jobs`, pick: d => extractHrmos(d, slug) },
       ];
     case 'applytojob':
       return [
@@ -388,6 +399,37 @@ function extractTeamtailorRss(d) {
       remoteStatus: tag(b, 'remoteStatus'),
       locations: locs,
     });
+  }
+  return jobs;
+}
+
+// Parse an HRMOS board page (https://hrmos.co/pages/{slug}/jobs) into job objects.
+// Each opening is a link to /pages/{slug}/jobs/{id}; the link's text holds the title
+// (and often the office). Returns null when the page isn't an HRMOS board.
+function extractHrmos(d, slug) {
+  const html = (d && d.__html) ? d.__html : (typeof d === 'string' ? d : '');
+  if (!html || !/hrmos/i.test(html)) return null;
+  const esc = String(slug).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`<a\\b[^>]*href=["'](?:https?://hrmos\\.co)?/pages/${esc}/jobs/([A-Za-z0-9_-]+)[^"']*["'][^>]*>([\\s\\S]*?)</a>`, 'gi');
+  const decode = s => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&');
+  const PLACE = /[都道府県]|市|区|リモート|在宅|remote|tokyo|osaka|kyoto|fukuoka|japan|日本/i;
+  const seen = new Set(), jobs = [];
+  let m;
+  while ((m = re.exec(html))) {
+    const id = m[1];
+    if (seen.has(id)) continue;
+    const inner = m[2];
+    const parts = inner.split(/<[^>]+>/).map(s => decode(s).replace(/\s+/g, ' ').trim()).filter(Boolean);
+    if (!parts.length) continue;
+    // Prefer an element marked as the title; otherwise the first text that isn't a
+    // status/employment-type label (正社員 = full-time, 新着 = new, etc.).
+    const LABEL = /^(正社員|契約社員|業務委託|アルバイト|パート|派遣社員|インターン|新着|NEW|募集中|急募|雇用形態|職種|勤務地|full[- ]?time|part[- ]?time|contract|intern(ship)?)$/i;
+    const tm = inner.match(/class=["'][^"']*(?:title|name|heading)[^"']*["'][^>]*>\s*([^<]{2,200})</i);
+    const title = (tm && decode(tm[1]).replace(/\s+/g, ' ').trim()) || parts.find(s => s.length >= 2 && !LABEL.test(s)) || '';
+    if (!title || title.length > 200) continue;
+    seen.add(id);
+    const place = parts.slice(1).find(s => PLACE.test(s)) || '';
+    jobs.push({ id, title, url: `https://hrmos.co/pages/${slug}/jobs/${id}`, location: place });
   }
   return jobs;
 }
