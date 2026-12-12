@@ -205,7 +205,10 @@ export default function CompaniesAdmin() {
         <div style={{ maxWidth: 920, margin: "0 auto" }}>
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12, marginBottom: 18 }}>
             <div style={{ fontFamily: "'Cinzel Decorative',serif", fontSize: 22, fontWeight: 700, background: G, WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent" }}>Company Editor</div>
-            <a href="/admin" style={{ textDecoration: "none", color: "rgba(244,237,216,.55)", fontSize: 12, fontFamily: "'Cinzel',serif" }}>← Back to admin</a>
+            <div style={{ display: "flex", gap: 14 }}>
+              <a href="/admin/ats-detect" style={{ textDecoration: "none", color: GOLD, fontSize: 12, fontFamily: "'Cinzel',serif" }}>ATS Detector</a>
+              <a href="/admin" style={{ textDecoration: "none", color: "rgba(244,237,216,.55)", fontSize: 12, fontFamily: "'Cinzel',serif" }}>← Back to admin</a>
+            </div>
           </div>
 
           {status === "loading" && <Note>Loading company directory…</Note>}
