@@ -5,7 +5,7 @@ import { useState, useEffect } from "react";
 import Head from "next/head";
 import { supabase } from "../lib/supabase";
 
-const PLATFORMS = ["greenhouse", "lever", "ashby", "workable", "smartrecruiters", "recruitee", "applytojob", "bamboohr", "paylocity", "jobvite", "personio", "rippling", "breezy", "workday", "dayforce", "teamtailor", "hrmos"];
+const PLATFORMS = ["greenhouse", "lever", "ashby", "workable", "smartrecruiters", "recruitee", "applytojob", "bamboohr", "paylocity", "jobvite", "personio", "rippling", "breezy", "workday", "dayforce", "teamtailor", "hrmos", "pinpoint"];
 
 export default function Verify() {
   const [auth, setAuth] = useState("checking"); // checking | ok | denied
@@ -41,6 +41,7 @@ export default function Verify() {
     // just produced false "valid" hits and wasted ~30 seconds.
     const only = /^[^:\s]+:wd\d+:[^:\s]+$/i.test(s) ? ["workday"]
       : /^[^:\s]+:[^:\s]+$/.test(s) ? ["dayforce"]
+      : /^[a-z0-9.-]+\.[a-z]{2,}\/\S+$/i.test(s) ? ["avature", "phenom"]  // site/path slugs (e.g. jobs.ea.com/en_US/careers/Home)
       : /^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(s) ? ["recruitee"]  // studio's own Recruitee careers domain
       : PLATFORMS;
     for (const platform of only) {

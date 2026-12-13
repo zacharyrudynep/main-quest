@@ -142,6 +142,86 @@ export default async function handler(req, res) {
       ...(debug ? { attempts } : {}) });
   }
 
+  // ── Avature (EA) and Phenom (Blizzard): careers sites with no JSON API, read page by
+  // page from their HTML. Requests can be relayed through the Cloudflare Worker (same one
+  // as Workday) by listing the platform in PROXY_PLATFORMS, e.g. "avature,phenom", if a
+  // site starts blocking our server. Default: direct.
+  if (platform === 'avature' || platform === 'phenom') {
+    const proxyUrl = process.env.WORKDAY_PROXY_URL || '';
+    const proxied = !!proxyUrl && (req.query.via === 'proxy' || (req.query.via !== 'direct' &&
+      String(process.env.PROXY_PLATFORMS || '').split(',').map(s => s.trim()).includes(platform)));
+    attempts.push({ via: proxied ? 'cloudflare-worker' : 'direct' });
+    const pageHeaders = {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      'Accept': 'text/html,application/xhtml+xml,*/*;q=0.8',
+      'Accept-Language': 'en-US,en;q=0.9',
+    };
+    const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+    const getHtml = async (url) => {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const r = proxied
+            ? await fetch(proxyUrl, { method: 'POST', signal: AbortSignal.timeout(25000), headers: { 'Content-Type': 'application/json', 'x-mq-key': process.env.WORKDAY_PROXY_KEY || '' }, body: JSON.stringify({ url, method: 'GET' }) })
+            : await fetch(url, { headers: pageHeaders, signal: AbortSignal.timeout(25000) });
+          if (r.ok) return await r.text();
+          attempts.push({ url: url.replace(/\?.*$/, ''), status: r.status });
+          if (!(r.status === 429 || r.status >= 500) || attempt === 2) return null;
+          await sleep([1500, 4000][attempt]);
+        } catch (err) {
+          attempts.push({ url: url.replace(/\?.*$/, ''), error: String(err.message || err).slice(0, 80) });
+          if (attempt === 2) return null;
+          await sleep(1500);
+        }
+      }
+      return null;
+    };
+    const all = [];
+    const seenIds = new Set();
+    let total = null, pages = 0;
+    const host = String(slug).replace(/^https?:\/\//, '').replace(/\/+$/, '');
+    if (platform === 'avature') {
+      // slug = search page without query, e.g. "jobs.ea.com/en_US/careers/Home".
+      // 20 results per page; jobOffset pages through them.
+      for (let off = 0; pages < 40; off += 20) {
+        const html = await getHtml(`https://${host}/?listFilterMode=1&jobRecordsPerPage=20&jobOffset=${off}`);
+        if (html == null) break;
+        if (total === null) { const m = html.match(/([\d,]+)\s+results/i); total = m ? Number(m[1].replace(/,/g, '')) : 0; slugValid = /article--result|list-item-location|JobDetail/i.test(html) || total > 0; if (slugValid) validVia = host; }
+        const jobs = extractAvature(html, host);
+        pages++;
+        let fresh = 0;
+        for (const j of jobs) { if (seenIds.has(j.id)) continue; seenIds.add(j.id); all.push(j); fresh++; }
+        if (!fresh || (total && all.length >= total)) break;
+        await sleep(300);
+      }
+    } else {
+      // slug = Phenom site base, e.g. "careers.blizzard.com/global/en". Jobs are embedded
+      // as JSON (phApp.ddo) in /search-results; ?from=N&s=1 pages through them.
+      for (let from = 0; pages < 40;) {
+        const html = await getHtml(`https://${host}/search-results${from ? `?from=${from}&s=1` : ''}`);
+        if (html == null) break;
+        const res2 = extractPhenom(html);
+        pages++;
+        if (!res2) break;
+        if (total === null) { total = res2.total || 0; slugValid = true; validVia = host; }
+        let fresh = 0;
+        for (const j of res2.jobs) { const id = j.jobId || j.jobSeqNo || j.title; if (seenIds.has(id)) continue; seenIds.add(id); all.push({ ...j, __phenomBase: host }); fresh++; }
+        if (!fresh || (total && all.length >= total)) break;
+        from += res2.jobs.length;
+        await sleep(300);
+      }
+    }
+    attempts.push({ found: all.length, total, pages });
+    if (all.length > 0) {
+      CACHE_HIT();
+      return res.status(200).json({ jobs: all, count: all.length, platform, slug, used: host, slugValid: true, ...(total && all.length < total ? { partial: true, total } : {}), ...(debug ? { attempts } : {}) });
+    }
+    if (!slugValid && upstreamFailed(attempts.filter(a => a.found === undefined && !a.via))) return UPSTREAM_UNAVAILABLE();
+    CACHE_EMPTY();
+    return res.status(200).json({ jobs: [], count: 0, platform, slug, slugValid,
+      ...(slugValid ? { used: validVia, note: 'Slug is valid — board exists but has no open postings right now.' } : { note: 'Slug did not resolve to a valid job board.' }),
+      ...(debug ? { attempts } : {}) });
+  }
+
   if (platform === 'dayforce') {
     // Dayforce geo search: POST, paginated by paginationStart (25/page), returns
     // maxCount (total) and jobPostings with full descriptions.
@@ -291,6 +371,14 @@ function buildVariants(platform, slug) {
       }
       return [
         { url: `https://${slug}.recruitee.com/api/offers/`, pick: d => d.offers || [] },
+      ];
+    case 'avature':
+    case 'phenom':
+      return [{ url: `https://${String(slug).replace(/^https?:\/\//, '')}`, pick: () => [] }]; // handled above
+    case 'pinpoint':
+      // Pinpoint: public JSON list of open postings at {slug}.pinpointhq.com/postings.json
+      return [
+        { url: `https://${slug}.pinpointhq.com/postings.json`, pick: d => (d && Array.isArray(d.data)) ? d.data : null },
       ];
     case 'hrmos':
       // HRMOS (common in Japan) has no public JSON API, but its board page lists every
@@ -489,4 +577,57 @@ function extractHrmos(d, slug) {
     jobs.push({ id, title, url: `https://hrmos.co/pages/${slug}/jobs/${id}`, location: place });
   }
   return jobs;
+}
+
+// Avature search results → job objects. Each job is an <article class="article--result">
+// with the title link, location, "Role ID", worker type and department (EA puts the
+// studio/team there, e.g. "EA Studios - Respawn").
+function extractAvature(html, host) {
+  const decode = s => String(s || '').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&#39;|&#039;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\s+/g, ' ').trim();
+  const span = (block, cls) => { const m = block.match(new RegExp(`class=["'][^"']*\\b${cls}\\b[^"']*["'][^>]*>([\\s\\S]*?)</`, 'i')); return m ? decode(m[1]) : ''; };
+  const jobs = [];
+  const blocks = html.split(/<article\b/i).slice(1);
+  for (const b of blocks) {
+    if (!/article--result/i.test(b.slice(0, 200))) continue;
+    const a = b.match(/<a\b[^>]*href=["']([^"']*\/JobDetail\/[^"']*?\/(\d+))(?:[?#][^"']*)?["'][^>]*>([\s\S]*?)<\/a>/i);
+    if (!a) continue;
+    const title = decode(a[3]);
+    if (!title) continue;
+    let url = a[1];
+    if (!/^https?:/i.test(url)) url = `https://${host.split('/')[0]}${url.startsWith('/') ? '' : '/'}${url}`;
+    const department = span(b, 'list-item-department');
+    const hint = department.includes(' - ') ? department.split(' - ').pop().trim() : department;
+    jobs.push({
+      id: a[2], title, url,
+      location: span(b, 'list-item-location'),
+      workerType: span(b, 'list-item-workerType'),
+      department,
+      __studioHint: hint,
+    });
+  }
+  return jobs;
+}
+
+// Phenom career site → { total, jobs } from the embedded `phApp.ddo = {...};` JSON.
+function extractPhenom(html) {
+  const i = html.indexOf('phApp.ddo');
+  if (i < 0) return null;
+  const s = html.indexOf('{', i);
+  if (s < 0) return null;
+  // Walk braces (respecting strings) to find the end of the object literal.
+  let depth = 0, inStr = false, esc = false, end = -1;
+  for (let k = s; k < html.length; k++) {
+    const c = html[k];
+    if (inStr) { if (esc) esc = false; else if (c === '\\') esc = true; else if (c === '"') inStr = false; continue; }
+    if (c === '"') inStr = true;
+    else if (c === '{') depth++;
+    else if (c === '}') { depth--; if (depth === 0) { end = k; break; } }
+  }
+  if (end < 0) return null;
+  try {
+    const ddo = JSON.parse(html.slice(s, end + 1));
+    const r = ddo.eagerLoadRefineSearch || {};
+    const jobs = (r.data && Array.isArray(r.data.jobs)) ? r.data.jobs : [];
+    return { total: r.totalHits || jobs.length, jobs };
+  } catch (e) { return null; }
 }
