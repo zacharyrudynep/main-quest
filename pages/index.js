@@ -5106,6 +5106,7 @@ export default function App() {
   const [appPremium,setAppPremium]=useState(false);
   const [appPlan,setAppPlan]=useState("basic");
   const [appAdmin,setAppAdmin]=useState(false);
+  const [appPlanFor,setAppPlanFor]=useState(null); // id of the user whose plan has loaded — the onboarding card waits for it
   const appIsPlus = appAdmin || appPremium || planRank(appPlan) >= 1; // Plus tier or above
   const appFreeCredits = (user && user.profile && Number(user.profile.freeAiCredits)) || 0;
   const onbStatus = onboardingComplete((user && user.profile) || {}, appIsPlus);
@@ -5203,7 +5204,7 @@ export default function App() {
   useEffect(()=>{
     if(!user||!user.id){setAppPremium(false);setAppAdmin(false);return;}
     let alive=true;
-    fetch(`/api/stripe/status?userId=${encodeURIComponent(user.id)}`).then(r=>r.json()).then(d=>{if(alive){setAppPremium(!!(d&&d.isPremium));setAppAdmin(!!(d&&d.isAdmin));setAppPlan((d&&d.plan)||"basic");}}).catch(()=>{if(alive){setAppPremium(false);setAppAdmin(false);}});
+    fetch(`/api/stripe/status?userId=${encodeURIComponent(user.id)}`).then(r=>r.json()).then(d=>{if(alive){setAppPremium(!!(d&&d.isPremium));setAppAdmin(!!(d&&d.isAdmin));setAppPlan((d&&d.plan)||"basic");setAppPlanFor(user.id);}}).catch(()=>{if(alive){setAppPremium(false);setAppAdmin(false);setAppPlanFor(user.id);}});
     return()=>{alive=false;};
   },[user&&user.id]);
 
@@ -5794,7 +5795,7 @@ export default function App() {
 
     <main style={{position:"relative",zIndex:1,maxWidth:1100,width:"100%",margin:(breakdownJob&&!mobile&&(tab==="jobs"||tab==="saved"))?"0 calc(min(46vw,720px) + 40px) 0 24px":(resumePanel&&!mobile&&tab==="saved")?"0 calc(50vw + 24px) 0 24px":(prepJob&&!mobile&&tab==="applied")?"0 calc(50vw + 24px) 0 24px":"0 auto",transition:"margin .35s ease",padding:mobile?"14px 12px":"24px 18px",flex:1}}>
       {tab==="jobs"&&<>
-        {user&&!user.profile?.onbDismissed&&<OnboardingCard user={user} isPlus={appIsPlus} onOpenAccount={openAccount} onOpenInbox={()=>setShowInbox(true)} onFollowHint={followHint} onDismiss={()=>patchProfile({onbDismissed:true})}/>}
+        {user&&!user.profile?.onbDismissed&&appPlanFor===user.id&&<OnboardingCard user={user} isPlus={appIsPlus} onOpenAccount={openAccount} onOpenInbox={()=>setShowInbox(true)} onFollowHint={followHint} onDismiss={()=>patchProfile({onbDismissed:true})}/>}
         <BetaDisclaimer/>
         {/* Pricing banner for guests (dismissible) */}
         {/* Stats */}
