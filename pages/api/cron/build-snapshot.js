@@ -12,6 +12,7 @@ import { heartbeat } from "../../../lib/heartbeat";
 import { setSnapshot, getSnapshot } from "../../../lib/snapshotStore";
 import { createWorkdayEnricher } from "../../../lib/workdayDetails";
 import { recordBuild } from "../../../lib/feedHealth";
+import { updateTrends } from "../../../lib/hiringTrends";
 
 export const config = { maxDuration: 120 };
 
@@ -84,13 +85,16 @@ export default async function handler(req, res) {
     // Feed the in-process store FIRST, before the DB write — so the board keeps serving a
     // fresh snapshot from memory even if Supabase is unavailable (e.g. throttled for egress).
     setSnapshot(gz, Date.now());
+    // Hiring trends (first/last-seen per job → /trends). Never fails the build.
+    let trends = null;
+    try { trends = updateTrends(map); } catch (e) { trends = { error: String(e.message || e).slice(0, 120) }; }
     const { error } = await supabaseAdmin
       .from("job_cache")
       .upsert({ id: "live", data: { gz }, updated_at: new Date().toISOString() }, { onConflict: "id" });
     if (error) return res.status(500).json({ ok: false, error: error.message, served: true });
 
     await heartbeat("build-snapshot", true, `${companies} companies${stamped ? "" : " (unstamped)"}${failedFeeds.length ? `, ${failedFeeds.length} feed(s) kept from last build` : ""}`);
-    return res.status(200).json({ ok: true, companies, stamped, bytes: gz.length, ms: Date.now() - started, keptFromLastBuild: failedFeeds, workdayDetails: wdDetails, duplicatesRemoved: dedupeStats, feedHealth });
+    return res.status(200).json({ ok: true, companies, stamped, bytes: gz.length, ms: Date.now() - started, keptFromLastBuild: failedFeeds, workdayDetails: wdDetails, duplicatesRemoved: dedupeStats, feedHealth, trends });
   } catch (e) {
     await heartbeat("build-snapshot", false, e.message);
     return res.status(500).json({ ok: false, error: e.message });

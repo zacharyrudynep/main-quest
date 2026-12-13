@@ -1787,7 +1787,7 @@ function FeatureShowcase(){
       <div style={{fontSize:11,color:"rgba(244,237,216,.35)",lineHeight:1.5,maxWidth:560}}>
         Main Quest aggregates publicly available job listings and is not affiliated with any studio listed. Job data may be inaccurate — always verify on the employer’s official site. Trademarks belong to their respective owners.
       </div>
-      <div style={{display:"flex",gap:16,alignItems:"center",flexShrink:0}}>
+      <div style={{display:"flex",gap:"8px 16px",alignItems:"center",flexWrap:"wrap"}}>
         <Link href="/support" style={{fontSize:11,color:"#c9a84c",textDecoration:"none",fontFamily:"'Cinzel',serif"}}>Support</Link>
         <Link href="/privacy" style={{fontSize:11,color:"#c9a84c",textDecoration:"none",fontFamily:"'Cinzel',serif"}}>Privacy Policy</Link>
         <Link href="/terms" style={{fontSize:11,color:"#c9a84c",textDecoration:"none",fontFamily:"'Cinzel',serif"}}>Terms of Service</Link>
@@ -4072,7 +4072,8 @@ const JobCard = memo(function JobCard({job,user,guest,onRequestLogin,onApplied,o
         <div style={{display:"flex",alignItems:"center",gap:7,flexWrap:"wrap",marginBottom:7}}>
       
       <span style={{fontSize:14,fontWeight:600,color:"#f4edd8"}}>{job.title}</span>
-      {job.isVolunteer?<span style={{background:"rgba(126,207,179,.12)",border:"1px solid rgba(126,207,179,.3)",color:"#7ecfb3",borderRadius:20,fontSize:10,padding:"2px 9px",fontFamily:"'Cinzel',serif",fontWeight:700}}>Volunteer</span>:<span style={{background:ec.bg,border:`1px solid ${ec.br}`,color:ec.c,borderRadius:20,fontSize:10,padding:"2px 9px",fontFamily:"'Cinzel',serif",fontWeight:700,flexShrink:0}}>{job.experience}</span>}
+      {job.isVolunteer?<span style={{background:"rgba(126,207,179,.12)",border:"1px solid rgba(126,207,179,.3)",color:"#7ecfb3",borderRadius:20,fontSize:10,padding:"2px 9px",fontFamily:"'Cinzel',serif",fontWeight:700}}>Volunteer</span>:job.experience?<span style={{background:ec.bg,border:`1px solid ${ec.br}`,color:ec.c,borderRadius:20,fontSize:10,padding:"2px 9px",fontFamily:"'Cinzel',serif",fontWeight:700,flexShrink:0}}>{job.experience}</span>:null}
+      {job.juniorFriendly&&job.experience!=="Entry Level"&&<span title="Early-career friendly: junior title, internship, new-grad wording, or 2 years or less asked for" style={{background:"rgba(126,207,179,.1)",border:"1px solid rgba(126,207,179,.35)",color:"#7ecfb3",borderRadius:20,fontSize:10,padding:"2px 9px",fontFamily:"'Cinzel',serif",fontWeight:700,flexShrink:0}}>Junior-friendly</span>}
       {isApplied&&<span style={{background:"rgba(126,207,179,.12)",border:"1px solid rgba(126,207,179,.3)",color:"#7ecfb3",borderRadius:20,fontSize:10,padding:"2px 9px",fontWeight:600}}><I.Check s={10} c="#7ecfb3"/> Applied</span>}
     </div>
     {/* Meta chips */}
@@ -4191,7 +4192,7 @@ const SearchBox = memo(function SearchBox({value,onSearch}){
   return <div style={{flex:1,minWidth:180,display:"flex",gap:6,alignItems:"stretch"}}>
     <div style={{flex:1,position:"relative"}}>
       <span style={{position:"absolute",left:10,top:"50%",transform:"translateY(-50%)",fontSize:12,opacity:.4,pointerEvents:"none"}}><I.Compass s={12} c="currentColor"/></span>
-      <input value={local} onChange={e=>setLocal(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();run();}}} placeholder="Search company or title — press Enter" style={{width:"100%",boxSizing:"border-box",background:"rgba(201,168,76,.06)",border:"1px solid rgba(201,168,76,.18)",color:"#f4edd8",borderRadius:8,padding:"8px 32px 8px 32px",fontSize:12,fontFamily:"inherit",outline:"none"}}/>
+      <input value={local} onChange={e=>setLocal(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();run();}}} placeholder="Search studio or role" style={{width:"100%",boxSizing:"border-box",background:"rgba(201,168,76,.06)",border:"1px solid rgba(201,168,76,.18)",color:"#f4edd8",borderRadius:8,padding:"8px 32px 8px 32px",fontSize:12,fontFamily:"inherit",outline:"none"}}/>
       {local&&<span onClick={clear} title="Clear search" style={{position:"absolute",right:10,top:"50%",transform:"translateY(-50%)",fontSize:13,color:"rgba(232,97,58,.7)",cursor:"pointer",lineHeight:1,userSelect:"none"}}>✕</span>}
     </div>
     <button onClick={run} title="Search" style={{flexShrink:0,display:"flex",alignItems:"center",justifyContent:"center",background:"rgba(201,168,76,.14)",border:"1px solid rgba(201,168,76,.35)",color:"#f0d080",cursor:"pointer",borderRadius:8,padding:"0 13px"}}>
@@ -4505,13 +4506,15 @@ function VerifyBanner({ onToast }){
 // Early-development / beta notice on the job board (dismissible, remembers via localStorage).
 function BetaDisclaimer(){
   const [show,setShow]=useState(false);
+  const [full,setFull]=useState(true); // mq_beta_full: phones start collapsed
+  useEffect(()=>{ try{ if(window.matchMedia&&window.matchMedia("(max-width: 640px)").matches) setFull(false); }catch(e){} },[]);
   useEffect(()=>{ try{ setShow(localStorage.getItem("mq_beta_dismissed")!=="1"); }catch(e){ setShow(true); } },[]);
   if(!show) return null;
   return <div style={{position:"relative",background:"rgba(201,168,76,.06)",border:"1px solid rgba(201,168,76,.22)",borderRadius:12,padding:"13px 40px 13px 15px",marginBottom:16}}>
     <div style={{display:"flex",gap:10,alignItems:"flex-start"}}>
       <span style={{fontSize:15,lineHeight:1,marginTop:1,flexShrink:0}}>⚔️</span>
       <div style={{fontSize:12,color:"rgba(244,237,216,.62)",lineHeight:1.6}}>
-        <strong style={{color:"#f0d080",fontFamily:"'Cinzel',serif",fontWeight:700}}>Main Quest is in early development.</strong> We’re actively adding studios and openings, so the board will keep growing — if a company or role is missing, it’s likely coming soon. Some data may be incomplete or occasionally inaccurate, so always confirm details on the employer’s official page before applying. Features are still being built and refined. Questions, bugs, or a studio you’d like added? Reach us anytime from the <a href="/support" style={{color:"#c9a84c",textDecoration:"none",fontWeight:600}}>Support</a> page. Thanks for questing with us early!
+        <strong style={{color:"#f0d080",fontFamily:"'Cinzel',serif",fontWeight:700}}>Main Quest is in early development.</strong>{full?<> We’re actively adding studios and openings, so the board will keep growing — if a company or role is missing, it’s likely coming soon. Some data may be incomplete or occasionally inaccurate, so always confirm details on the employer’s official page before applying. Features are still being built and refined. Questions, bugs, or a studio you’d like added? Reach us anytime from the <a href="/support" style={{color:"#c9a84c",textDecoration:"none",fontWeight:600}}>Support</a> page. Thanks for questing with us early!</>:<> <button onClick={()=>setFull(true)} style={{background:"none",border:"none",padding:0,color:"#c9a84c",cursor:"pointer",fontSize:12,textDecoration:"underline"}}>Read more</button></>}
       </div>
     </div>
     <button onClick={()=>{try{localStorage.setItem("mq_beta_dismissed","1");}catch(e){} setShow(false);}} title="Dismiss" style={{position:"absolute",top:8,right:10,background:"transparent",border:"none",color:"rgba(244,237,216,.4)",cursor:"pointer",fontSize:17,lineHeight:1,padding:4}}>×</button>
@@ -5000,7 +5003,7 @@ export default function App() {
   };
   const [appliedSort,setAppliedSort]=useState("date-desc");
   const [appStage,setAppStage]=useState("applied");
-  const [filters,setFilters]=useState({countries:[],states:[],titles:[],experience:[],tiers:[],remote:[],types:[],search:"",newOnly:false,activeOnly:true,emailApplyOnly:false,openAppOnly:false,minMatch:0,dateFrom:""});
+  const [filters,setFilters]=useState({countries:[],states:[],titles:[],experience:[],tiers:[],remote:[],types:[],search:"",newOnly:false,activeOnly:true,emailApplyOnly:false,openAppOnly:false,minMatch:0,dateFrom:"",juniorOnly:false,noShipped:false,maxYears:0});
   // Search updates go through the isolated SearchBox (which debounces locally),
   // so typing never re-renders the whole board — only the committed value lands here.
   const onSearch=useCallback((v)=>{ setFilters(f=>f.search===v?f:{...f,search:v}); },[]);
@@ -5320,6 +5323,9 @@ export default function App() {
     if(_isOpenAppJob(job)&&(hideLocationTabs||jobSort!=="default")&&!f.openAppOnly)return false; // open-app cards show in the grouped location-tab view; hidden in the flat/sorted list
     if(compiledTitleFilters.length>0){const jt=_mqStrip(_mqNorm(job.title||""));if(!compiledTitleFilters.some(alts=>_titleMatchesCompiled(jt,alts)))return false;}
     if(f.experience?.length>0&&!f.experience.includes(job.experience))return false;
+    if(f.juniorOnly&&!job.juniorFriendly)return false;
+    if(f.noShipped&&job.needsShipped)return false;
+    if(f.maxYears>0&&!(job.yearsMin!=null&&job.yearsMin<=f.maxYears))return false;
     if(f.remote.length>0){ // OR across work-type categories: match jobs fitting ANY selected option
       const okR=f.remote.includes("Remote OK")&&job.isRemote;
       const okH=f.remote.includes("Hybrid")&&job.isHybrid;
@@ -5343,6 +5349,9 @@ export default function App() {
     if(_isOpenAppJob(job)&&(hideLocationTabs||jobSort!=="default")&&!f.openAppOnly)return false; // open-app cards show in the grouped location-tab view; hidden in the flat/sorted list
     if(compiledTitleFilters.length>0){const jt=_mqStrip(_mqNorm(job.title||""));if(!compiledTitleFilters.some(alts=>_titleMatchesCompiled(jt,alts)))return false;}
     if(f.experience?.length>0&&!f.experience.includes(job.experience))return false;
+    if(f.juniorOnly&&!job.juniorFriendly)return false;
+    if(f.noShipped&&job.needsShipped)return false;
+    if(f.maxYears>0&&!(job.yearsMin!=null&&job.yearsMin<=f.maxYears))return false;
     if(f.remote.length>0){ // OR across work-type categories: match jobs fitting ANY selected option
       const okR=f.remote.includes("Remote OK")&&job.isRemote;
       const okH=f.remote.includes("Hybrid")&&job.isHybrid;
@@ -5391,9 +5400,9 @@ export default function App() {
   };
 
   const allTitles=JOB_CATS.slice().sort();
-  const hasAnyFilter=filters.titles.length>0||(filters.experience?.length||0)>0||(filters.tiers?.length||0)>0||filters.remote.length>0||filters.types.length>0||filters.dateFrom||filters.newOnly||filters.activeOnly||filters.emailApplyOnly||filters.openAppOnly||filters.minMatch>0||!!filters.search;
-  const activeCount=filters.countries.length+filters.states.length+filters.titles.length+(filters.experience?.length||0)+(filters.tiers?.length||0)+filters.remote.length+filters.types.length+(filters.dateFrom?1:0)+(filters.newOnly?1:0)+(filters.activeOnly?1:0)+(filters.emailApplyOnly?1:0)+(filters.openAppOnly?1:0)+(filters.minMatch>0?1:0);
-  const CLEAR={countries:[],states:[],titles:[],experience:[],tiers:[],remote:[],types:[],search:"",newOnly:false,activeOnly:true,emailApplyOnly:false,openAppOnly:false,minMatch:0,dateFrom:""};
+  const hasAnyFilter=filters.titles.length>0||(filters.experience?.length||0)>0||filters.juniorOnly||filters.noShipped||filters.maxYears>0||(filters.tiers?.length||0)>0||filters.remote.length>0||filters.types.length>0||filters.dateFrom||filters.newOnly||filters.activeOnly||filters.emailApplyOnly||filters.openAppOnly||filters.minMatch>0||!!filters.search;
+  const activeCount=filters.countries.length+filters.states.length+filters.titles.length+(filters.experience?.length||0)+(filters.juniorOnly?1:0)+(filters.noShipped?1:0)+(filters.maxYears>0?1:0)+(filters.tiers?.length||0)+filters.remote.length+filters.types.length+(filters.dateFrom?1:0)+(filters.newOnly?1:0)+(filters.activeOnly?1:0)+(filters.emailApplyOnly?1:0)+(filters.openAppOnly?1:0)+(filters.minMatch>0?1:0);
+  const CLEAR={countries:[],states:[],titles:[],experience:[],tiers:[],remote:[],types:[],search:"",newOnly:false,activeOnly:true,emailApplyOnly:false,openAppOnly:false,minMatch:0,dateFrom:"",juniorOnly:false,noShipped:false,maxYears:0};
 
   // One-time onboarding: apply a new user's personalization (from /personalize) to
   // their profile AND seed a starter board filter for their very first visit only.
@@ -5409,7 +5418,7 @@ export default function App() {
     if(pers.country) patch.country=pers.country;
     if(Object.keys(patch).length) patchProfile(patch);
     // Build the starter filter from their picks.
-    const sf={countries:[],states:[],titles:[],experience:[],tiers:[],remote:[],types:[],search:"",newOnly:false,activeOnly:true,emailApplyOnly:false,openAppOnly:false,minMatch:0,dateFrom:""};
+    const sf={countries:[],states:[],titles:[],experience:[],tiers:[],remote:[],types:[],search:"",newOnly:false,activeOnly:true,emailApplyOnly:false,openAppOnly:false,minMatch:0,dateFrom:"",juniorOnly:false,noShipped:false,maxYears:0};
     if(pers.country){
       if(pers.country==="United States"||pers.country==="Canada") sf.countries=[pers.country];
       else { const cont=COUNTRY_CONTINENT[pers.country]; if(cont) sf.countries=[cont]; }
@@ -5789,14 +5798,18 @@ export default function App() {
         <BetaDisclaimer/>
         {/* Pricing banner for guests (dismissible) */}
         {/* Stats */}
-        <div style={{display:"grid",gridTemplateColumns:mobile?"1fr 1fr":"repeat(4,1fr)",gap:8,marginBottom:16}}>
+        <div style={{display:"grid",gridTemplateColumns:"repeat(4,1fr)",gap:mobile?6:8,marginBottom:mobile?12:16}}>
           {[[totalJobs,"Open Positions",false],[newJobs,"New (48h)",true],[totalCos,"Companies",false],[allCountries.length,"Regions",false]].map(([n,lbl,hi])=>
-            <div key={lbl} style={{position:"relative",background:hi?"rgba(232,97,58,.07)":"rgba(201,168,76,.05)",border:`1px solid ${hi?"rgba(232,97,58,.3)":"rgba(201,168,76,.15)"}`,borderRadius:10,padding:mobile?"8px 10px":"10px 18px",display:"flex",flexDirection:"column",alignItems:"center",gap:2}}>
+            <div key={lbl} style={{position:"relative",background:hi?"rgba(232,97,58,.07)":"rgba(201,168,76,.05)",border:`1px solid ${hi?"rgba(232,97,58,.3)":"rgba(201,168,76,.15)"}`,borderRadius:10,padding:mobile?"7px 3px":"10px 18px",display:"flex",flexDirection:"column",alignItems:"center",gap:2}}>
               {hi&&n>0&&<span title={`${n} new in the last 48 hours`}><NewBadge float/></span>}
-              <span style={{fontFamily:"'Cinzel',serif",fontSize:mobile?18:20,fontWeight:700,background:G,WebkitBackgroundClip:"text",WebkitTextFillColor:"transparent"}}>{n}</span>
-              <span style={{fontSize:mobile?8:9,color:"rgba(244,237,216,.4)",textTransform:"uppercase",letterSpacing:.8,fontFamily:"'Cinzel',serif",textAlign:"center"}}>{lbl}</span>
+              <span style={{fontFamily:"'Cinzel',serif",fontSize:mobile?16:20,fontWeight:700,background:G,WebkitBackgroundClip:"text",WebkitTextFillColor:"transparent"}}>{n}</span>
+              <span style={{fontSize:mobile?7:9,color:"rgba(244,237,216,.4)",textTransform:"uppercase",letterSpacing:mobile?.4:.8,fontFamily:"'Cinzel',serif",textAlign:"center"}}>{lbl}</span>
             </div>)}
         </div>
+        <a href="/trends" style={{display:"inline-flex",alignSelf:"flex-start",alignItems:"center",gap:6,margin:"-6px 0 14px",fontSize:11.5,color:"#f0d080",fontFamily:"'Cinzel',serif",letterSpacing:.3,textDecoration:"none"}}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 17l6-6 4 4 8-8"/><path d="M14 7h7v7"/></svg>
+          Hiring Trends — which studios are hiring the most
+        </a>
         {/* Filter bar */}
         <div style={{marginBottom:16}}>
           <div style={{display:"flex",flexDirection:mobile?"column":"row",alignItems:mobile?"stretch":"center",gap:8,flexWrap:mobile?"nowrap":"wrap"}}>
@@ -5819,6 +5832,18 @@ export default function App() {
             <FSection title="State / Province / Country" count={filters.states.length} onClear={()=>setFilters(f=>({...f,states:[]}))}>{filters.countries.length===0?<div style={{fontSize:11,color:"rgba(244,237,216,.35)",fontStyle:"italic",padding:"4px 2px",lineHeight:1.45}}>Select a region above to choose specific states, provinces, or countries.</div>:<CheckGroup opts={allStates.filter(s=>filters.countries.some(c=>Object.keys(displayTree[c]||{}).includes(s)))} sel={filters.states} onChange={v=>setFilters(f=>({...f,states:v}))}/>}</FSection>
             <FSection title="Position Title" count={filters.titles.length} onClear={()=>setFilters(f=>({...f,titles:[]}))}><TitleCategoryGroup sel={filters.titles} onChange={v=>setFilters(f=>({...f,titles:v}))}/></FSection>
             <FSection title="Experience Level" count={filters.experience?.length||0} onClear={()=>setFilters(f=>({...f,experience:[]}))}><CheckGroup opts={["Entry Level","Mid Level","Senior","Lead","Principal","Director"]} sel={filters.experience||[]} onChange={v=>setFilters(f=>({...f,experience:v}))}/></FSection>
+            <FSection title="Early Career" count={(filters.juniorOnly?1:0)+(filters.noShipped?1:0)+(filters.maxYears>0?1:0)} onClear={()=>setFilters(f=>({...f,juniorOnly:false,noShipped:false,maxYears:0}))}>
+              {[["juniorOnly","Junior-friendly only","Entry-level titles, internships, \"new grads welcome\" postings, or 2 years or less asked for"],["noShipped","No shipped title required","Hides postings that require having shipped a game"]].map(([k,lbl,tip])=>
+                <label key={k} title={tip} onClick={()=>setFilters(f=>({...f,[k]:!f[k]}))} style={{display:"flex",alignItems:"center",gap:7,cursor:"pointer",userSelect:"none",marginBottom:7}}>
+                  <div style={{width:15,height:15,borderRadius:4,border:`1.5px solid ${filters[k]?"#c9a84c":"rgba(201,168,76,.25)"}`,background:filters[k]?"#c9a84c":"rgba(201,168,76,.04)",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}>{filters[k]&&<I.Check s={9} c="#0a0608"/>}</div>
+                  <span style={{fontSize:11,color:"rgba(244,237,216,.65)"}}>{lbl}</span>
+                </label>)}
+              <div style={{fontSize:9,color:"rgba(201,168,76,.6)",textTransform:"uppercase",letterSpacing:.8,fontFamily:"'Cinzel',serif",margin:"4px 0 5px"}}>Years of experience asked for</div>
+              <div style={{display:"flex",gap:5,flexWrap:"wrap"}}>
+                {[["Any",0],["≤ 1",1],["≤ 2",2],["≤ 3",3],["≤ 5",5]].map(([lbl,val])=><button key={lbl} onClick={()=>setFilters(f=>({...f,maxYears:val}))} style={{background:(filters.maxYears||0)===val?"rgba(201,168,76,.2)":"rgba(201,168,76,.05)",border:`1px solid ${(filters.maxYears||0)===val?"rgba(201,168,76,.5)":"rgba(201,168,76,.15)"}`,color:(filters.maxYears||0)===val?"#f0d080":"rgba(244,237,216,.55)",cursor:"pointer",borderRadius:7,padding:"4px 9px",fontSize:11,fontWeight:600}}>{lbl}</button>)}
+              </div>
+              {(filters.maxYears||0)>0&&<p style={{fontSize:10,color:"rgba(244,237,216,.4)",margin:"6px 0 0",lineHeight:1.4,fontStyle:"italic"}}>Jobs that don't say how many years they want are hidden while this is on.</p>}
+            </FSection>
             <FSection title="Industry Tier" count={filters.tiers?.length||0} onClear={()=>setFilters(f=>({...f,tiers:[]}))}><CheckGroup opts={["AAA","AA","Indie","Publishers","Outsourcing"]} sel={filters.tiers||[]} onChange={v=>setFilters(f=>({...f,tiers:v}))}/></FSection>
             <FSection title="Work Type" count={filters.types.length+filters.remote.length} onClear={()=>setFilters(f=>({...f,types:[],remote:[]}))}>
               <div style={{fontSize:9,color:"rgba(201,168,76,.6)",textTransform:"uppercase",letterSpacing:.8,fontFamily:"'Cinzel',serif",marginBottom:5}}>Job Type</div>
@@ -5924,7 +5949,7 @@ export default function App() {
                         if(filters.emailApplyOnly&&!co.emailApply&&!dj.some(j=>j.isEmailApply))return false;
                         if(filters.types.length===1&&filters.types[0]==="Volunteer"&&(co.volunteer||dj.some(j=>j.isVolunteer||j.type==="Volunteer")))return true;
                         if(filters.search){const q=filters.search.toLowerCase();const nameHit=nm.toLowerCase().includes(q);if(!nameHit&&!dj.some(j=>matches(j)))return false;}
-                        const jlf=filters.titles.length>0||(filters.experience?.length||0)>0||filters.remote.length>0||filters.types.length>0||filters.dateFrom||filters.newOnly||filters.minMatch>0||filters.openAppOnly;
+                        const jlf=filters.titles.length>0||(filters.experience?.length||0)>0||filters.juniorOnly||filters.noShipped||filters.maxYears>0||filters.remote.length>0||filters.types.length>0||filters.dateFrom||filters.newOnly||filters.minMatch>0||filters.openAppOnly;
                         if(jlf&&!dj.some(j=>matches(j)))return false;
                         return true;
                       }).length;
@@ -5958,7 +5983,7 @@ export default function App() {
                               // Search: company qualifies only if its name matches OR it has a matching job.
                               if(filters.search){const q=filters.search.toLowerCase();const nameHit=name.toLowerCase().includes(q);if(!nameHit&&!displayJobs.some(j=>matches(j)))return false;}
                               // Job-level filters: company must have at least one job that passes them.
-                              const jobLevelFilters=filters.titles.length>0||(filters.experience?.length||0)>0||filters.remote.length>0||filters.types.length>0||filters.dateFrom||filters.newOnly||filters.minMatch>0||filters.openAppOnly;
+                              const jobLevelFilters=filters.titles.length>0||(filters.experience?.length||0)>0||filters.juniorOnly||filters.noShipped||filters.maxYears>0||filters.remote.length>0||filters.types.length>0||filters.dateFrom||filters.newOnly||filters.minMatch>0||filters.openAppOnly;
                               if(jobLevelFilters&&!displayJobs.some(j=>matches(j)))return false;
                               return true;
                             })
@@ -6091,7 +6116,7 @@ export default function App() {
       <div style={{fontSize:11,color:"rgba(244,237,216,.35)",lineHeight:1.5,maxWidth:560}}>
         Main Quest aggregates publicly available job listings and is not affiliated with any studio listed. Job data may be inaccurate — always verify on the employer's official site. Trademarks belong to their respective owners.
       </div>
-      <div style={{display:"flex",gap:16,alignItems:"center",flexShrink:0}}>
+      <div style={{display:"flex",gap:"8px 16px",alignItems:"center",flexWrap:"wrap"}}>
         <Link href="/support" style={{fontSize:11,color:"#c9a84c",textDecoration:"none",fontFamily:"'Cinzel',serif"}}>Support</Link>
         <Link href="/privacy" style={{fontSize:11,color:"#c9a84c",textDecoration:"none",fontFamily:"'Cinzel',serif"}}>Privacy Policy</Link>
         <Link href="/terms" style={{fontSize:11,color:"#c9a84c",textDecoration:"none",fontFamily:"'Cinzel',serif"}}>Terms of Service</Link>

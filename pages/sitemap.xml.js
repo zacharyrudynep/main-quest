@@ -18,6 +18,7 @@ export async function getServerSideProps({ res }) {
     const stats = await getSalaryStats();
     salary = [
       { loc: `${SITE}/salaries`, changefreq: "weekly", priority: "0.8" },
+      { loc: `${SITE}/trends`, changefreq: "daily", priority: "0.8" },
       ...Object.keys(stats.roles).map(r => ({ loc: `${SITE}/salaries/${roleSlug(r)}`, changefreq: "weekly", priority: "0.7" })),
     ];
   } catch (e) { salary = []; }

@@ -2,6 +2,7 @@ import { supabaseAdmin } from "../../../lib/supabaseAdmin";
 import { aiAccess, consumeFreeCredit } from "../../../lib/entitlements";
 import { generateText, aiErrorResponse } from "../../../lib/gemini";
 import { logAiTxn } from "../../../lib/aiTxn";
+import { aiCacheKey, aiCacheGet, aiCacheSet } from "../../../lib/aiCache";
 
 const LIMIT = 40; // shared monthly AI pool (ai_usage)
 
@@ -32,6 +33,11 @@ export default async function handler(req, res) {
     const month = new Date().toISOString().slice(0, 7);
     const { data: usageRow } = await supabaseAdmin.from("ai_usage").select("count").eq("user_id", u.user.id).eq("month", month).single();
     const used = (usageRow && usageRow.count) || 0;
+    // The blurb is about the company, not the user — so one saved answer per company (30 days)
+    // serves everyone, and a saved answer doesn't use up a lookup.
+    const cacheKey = aiCacheKey("email-company-v1", company.toLowerCase().replace(/\s+/g, " "));
+    const hit = aiCacheGet(cacheKey);
+    if (hit && hit.text) return res.status(200).json({ text: hit.text, cached: true, remaining: unlimited ? null : (usingFree ? access.freeCredits : Math.max(0, LIMIT - used)) });
     if (!unlimited && !usingFree && used >= LIMIT) return res.status(429).json({ error: `You've used all ${LIMIT} AI company lookups this month.`, remaining: 0 });
 
     const sys = "You write one or two concise, professional sentences a job applicant can drop into a cover email, describing what the named game company is known for — their games, focus, or reputation. Be specific and factual where you can; if unsure, stay general and never invent details. Output only the sentence(s): no preamble, no quotes, no salutation.";
@@ -41,6 +47,7 @@ export default async function handler(req, res) {
     await logAiTxn(supabaseAdmin, { userId: u.user.id, kind: "email_company", g });
     if (!g.ok) return aiErrorResponse(res, g);
     const text = g.text.trim();
+    if (text) aiCacheSet(cacheKey, { text });
 
     if (usingFree) await consumeFreeCredit(supabaseAdmin, u.user.id); else if (!unlimited) await supabaseAdmin.from("ai_usage").upsert({ user_id: u.user.id, month, count: used + 1 }, { onConflict: "user_id,month" });
     return res.status(200).json({ text, remaining: unlimited ? null : (usingFree ? Math.max(0, access.freeCredits - 1) : Math.max(0, LIMIT - (used + 1))) });

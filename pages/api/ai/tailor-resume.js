@@ -1,6 +1,7 @@
 import { supabaseAdmin } from "../../../lib/supabaseAdmin";
 import { tailorDocx } from "../../../lib/docxTailor";
 import { aiAccess, consumeFreeCredit } from "../../../lib/entitlements";
+import { aiCacheKey, aiCacheGet, aiCacheSet } from "../../../lib/aiCache";
 
 const GEMINI_KEY = process.env.GEMINI_API_KEY;
 const CANDIDATES = ["gemini-flash-latest", "gemini-2.5-flash-lite", "gemini-3.6-flash", "gemini-3.5-flash", "gemini-2.5-flash"];
@@ -106,6 +107,18 @@ export default async function handler(req, res) {
     const jobReqs = [].concat(job.requirements || [], job.responsibilities || []).filter(Boolean).map(String).slice(0, 40);
     const jobBlock = `JOB TITLE: ${job.title || ""}\nCOMPANY: ${job.company || ""}\n\nJOB REQUIREMENTS / RESPONSIBILITIES:\n${jobReqs.length ? "- " + jobReqs.join("\n- ") : "(not provided)"}\n\nKEYWORDS TO TARGET (only where truthful):\n${keywords.length ? keywords.map((k) => "- " + k).join("\n") : "(none selected)"}`;
 
+    // ── Same resume + same job + same keywords as an earlier tailor (30 days) → return that
+    // result instead of calling the AI again, and don't use up a tailor. Send fresh:true to
+    // force a new version.
+    const cacheKey = aiCacheKey("tailor-v1", u.user.id, resumeDocxB64 ? aiCacheKey(resumeDocxB64) : "", resumeText, jobBlock);
+    if (!b.fresh) {
+      const hit = aiCacheGet(cacheKey);
+      if (hit && hit.resume) {
+        const remaining = isAdmin ? null : usingFree ? access.freeCredits : Math.max(0, LIMIT - used);
+        return res.status(200).json({ ...hit, remaining, cached: true });
+      }
+    }
+
     // ── Preferred path: rewrite inside the user's real .docx, preserving its formatting ──
     if (resumeDocxB64) {
       let busy = false;
@@ -122,7 +135,7 @@ export default async function handler(req, res) {
       try {
         const result = await tailorDocx(resumeDocxB64, rewriteFn);
         if (busy) return res.status(429).json({ error: "The AI is busy right now — please try again in a moment." });
-        if (result) { const remaining = usingFree ? await consumeFreeCredit(supabaseAdmin, u.user.id) : await bumpUsage(); return res.status(200).json({ resume: result.plain, docxB64: result.base64, remaining }); }
+        if (result) { aiCacheSet(cacheKey, { resume: result.plain, docxB64: result.base64 }); const remaining = usingFree ? await consumeFreeCredit(supabaseAdmin, u.user.id) : await bumpUsage(); return res.status(200).json({ resume: result.plain, docxB64: result.base64, remaining }); }
         // result null → fall through to markdown mode below
       } catch (e) { /* invalid docx or parse issue → fall through to markdown */ }
     }
@@ -132,6 +145,7 @@ export default async function handler(req, res) {
     if (g.busy) return res.status(429).json({ error: "The AI is busy right now — please try again in a moment." });
     if (!g.ok) return res.status(502).json({ error: `Couldn't generate the resume — ${g.error}` });
     const clean = g.text.replace(/^```(?:markdown|md)?\s*/i, "").replace(/```\s*$/i, "").trim();
+    aiCacheSet(cacheKey, { resume: clean });
     { const remaining = usingFree ? await consumeFreeCredit(supabaseAdmin, u.user.id) : await bumpUsage(); return res.status(200).json({ resume: clean, remaining }); }
   } catch (e) {
     return res.status(500).json({ error: "Something went wrong." });
