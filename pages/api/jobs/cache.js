@@ -33,6 +33,7 @@ const MEM_TTL = 60 * 1000;
 const STALE_FALLBACK_MS = 20 * 60 * 1000; // local snapshot older than this → try Supabase
 let _fbUpdatedAt = 0;   // updated_at(ms) of the last blob we pulled from Supabase
 let _fbCheckedAt = 0;   // last time we attempted the Supabase fallback
+let _rawBuf = null, _rawFor = 0; // decoded gzip bytes of the current snapshot (for ?raw=1)
 
 // Validate an incoming compressed snapshot before we store it, so a bad actor can't
 // poison the shared cache. Layered + safe:
@@ -112,6 +113,20 @@ export default async function handler(req, res) {
       }
       if (snap && snap.gz && snap.updatedAt) {
         const ageMs = Date.now() - snap.updatedAt;
+        // ?raw=1 → the board itself as a normal gzip-encoded JSON response: the browser
+        // unpacks it natively instead of decoding base64 + gunzipping in JavaScript.
+        // Freshness travels in headers (X-MQ-Fresh / X-MQ-Age).
+        if (req.query && req.query.raw === "1") {
+          if (ageMs >= TTL_MS) { res.setHeader("X-MQ-Fresh", "0"); return res.status(200).json({ fresh: false, note: `stale (${Math.round(ageMs / 1000)}s)` }); }
+          if (_rawFor !== snap.updatedAt) { _rawBuf = Buffer.from(snap.gz, "base64"); _rawFor = snap.updatedAt; }
+          res.setHeader("Content-Type", "application/json; charset=utf-8");
+          res.setHeader("Content-Encoding", "gzip");
+          res.setHeader("Vary", "Accept-Encoding");
+          res.setHeader("X-MQ-Fresh", "1");
+          res.setHeader("X-MQ-Age", String(ageMs));
+          res.setHeader("Content-Length", String(_rawBuf.length));
+          return res.status(200).end(_rawBuf);
+        }
         if (ageMs < TTL_MS) return res.status(200).json({ fresh: true, gz: snap.gz, ageMs });
         return res.status(200).json({ fresh: false, note: `stale (${Math.round(ageMs / 1000)}s)` });
       }

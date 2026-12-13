@@ -11,6 +11,7 @@ import { heartbeat } from "../../../lib/heartbeat";
 // RAM with no Supabase read (this cron runs in the same Next process). See snapshotStore.
 import { setSnapshot, getSnapshot } from "../../../lib/snapshotStore";
 import { createWorkdayEnricher } from "../../../lib/workdayDetails";
+import { recordBuild } from "../../../lib/feedHealth";
 
 export const config = { maxDuration: 120 };
 
@@ -27,7 +28,9 @@ export default async function handler(req, res) {
     // Workday descriptions: fetched once per posting and kept on disk; up to 120 new ones
     // per build (the rest fill in on later builds).
     const wd = createWorkdayEnricher({ budget: 120, concurrency: 3 });
+    const fetchMs = {}; // "platform:slug" → ms spent fetching the board (for the health monitor)
     const fetchRaw = async (platform, slug) => {
+      const t0 = Date.now();
       const ctrl = new AbortController();
       // Paged feeds (and Workday's throttle retries) need longer than single-request ones.
       const t = setTimeout(() => ctrl.abort(), /^(workday|dayforce|smartrecruiters|rippling|avature|phenom)$/.test(platform) ? 90000 : 28000);
@@ -40,6 +43,7 @@ export default async function handler(req, res) {
         if (d && d.upstreamUnavailable) throw new Error("upstream unavailable"); // keep last good jobs
         const jobs = d.jobs || [];
         clearTimeout(t);
+        fetchMs[`${platform}:${slug}`] = Date.now() - t0;
         return platform === "workday" ? await wd.enrich(jobs) : jobs;
       } finally { clearTimeout(t); }
     };
@@ -52,10 +56,15 @@ export default async function handler(req, res) {
     } catch (e) { previous = null; }
     const failedFeeds = [];
     let dedupeStats = null;
+    const feedResults = [];
     const map = await buildJobMap({ fetchRaw, concurrency: 12, previous,
       onFeedError: (platform, slug) => failedFeeds.push(`${platform}:${slug}`),
-      onDedupe: (st) => { dedupeStats = st; } });
+      onDedupe: (st) => { dedupeStats = st; },
+      onFeedResult: (r) => feedResults.push(r) });
     const wdDetails = wd.save();
+    // Feed health monitor: per-feed history + alert email for new problems (never fails the build).
+    let feedHealth = null;
+    try { feedHealth = await recordBuild(feedResults, { fetchMs }); } catch (e) { feedHealth = { error: String(e.message || e).slice(0, 120) }; }
     const companies = Object.keys(map).length;
     // Guard against a thin/broken build overwriting a good snapshot.
     if (companies < 40) {
@@ -81,7 +90,7 @@ export default async function handler(req, res) {
     if (error) return res.status(500).json({ ok: false, error: error.message, served: true });
 
     await heartbeat("build-snapshot", true, `${companies} companies${stamped ? "" : " (unstamped)"}${failedFeeds.length ? `, ${failedFeeds.length} feed(s) kept from last build` : ""}`);
-    return res.status(200).json({ ok: true, companies, stamped, bytes: gz.length, ms: Date.now() - started, keptFromLastBuild: failedFeeds, workdayDetails: wdDetails, duplicatesRemoved: dedupeStats });
+    return res.status(200).json({ ok: true, companies, stamped, bytes: gz.length, ms: Date.now() - started, keptFromLastBuild: failedFeeds, workdayDetails: wdDetails, duplicatesRemoved: dedupeStats, feedHealth });
   } catch (e) {
     await heartbeat("build-snapshot", false, e.message);
     return res.status(500).json({ ok: false, error: e.message });

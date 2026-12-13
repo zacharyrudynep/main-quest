@@ -13,6 +13,8 @@ export default function Verify() {
   const [studioName, setStudioName] = useState("");
   const [results, setResults] = useState(null);
   const [testing, setTesting] = useState(false);
+  // prefill from ?slug= (Feed Health links here)
+  useEffect(() => { try { const s = new URLSearchParams(window.location.search).get("slug"); if (s) setSlug(s); } catch (e) {} }, []);
   const G = "linear-gradient(135deg,#c9a84c,#e8613a)";
 
   // ── Admin gate: confirm the signed-in user is an admin before showing the tool.

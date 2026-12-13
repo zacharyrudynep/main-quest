@@ -3611,11 +3611,25 @@ async function _ungzB64(b64){
 // ?guest=1 link). First-time visitors on the sign-in screen don't download it.
 // fetchLiveJobs uses this once.
 let __mqCachePrefetch=null;
+// Fetch the board snapshot: a company → jobs map, or null if there isn't a fresh one.
+// New servers send it as plain gzip JSON (the browser unpacks it natively); older ones send
+// base64 inside JSON, which still works.
+async function _mqFetchBoard(signal){
+  try{
+    const r=await fetch("/api/jobs/cache?raw=1",signal?{signal}:undefined);
+    if(!r.ok) return null;
+    if(r.headers.get("x-mq-fresh")==="1") return await r.json();
+    const cj=await r.json().catch(()=>null);
+    if(cj&&cj.fresh&&cj.gz) return await _ungzB64(cj.gz);
+  }catch(e){}
+  return null;
+}
+function _mqStartBoardDownload(){ if(!__mqCachePrefetch) __mqCachePrefetch=_mqFetchBoard(); }
 if(typeof window!=="undefined"){
   try{
     let likely=/[?&]guest=1(&|$)/.test(window.location.search);
     for(let i=0;!likely&&i<window.localStorage.length;i++){ const k=window.localStorage.key(i)||""; if(k.startsWith("sb-")&&k.endsWith("-auth-token")) likely=true; }
-    if(likely) __mqCachePrefetch=fetch("/api/jobs/cache").then(r=>r.ok?r.json():null).catch(()=>null);
+    if(likely) __mqCachePrefetch=_mqFetchBoard();
   }catch(e){}
 }
 
@@ -4873,9 +4887,8 @@ export default function App() {
       // Shared 15-min cache: if a recent snapshot exists, show the board instantly and skip the loader.
       try{
         const pre=__mqCachePrefetch; __mqCachePrefetch=null;
-        const cj=(pre&&await pre)||await (await fetch("/api/jobs/cache",{signal})).json();
-        if(cj&&cj.fresh&&cj.gz){
-          const jobs=await _ungzB64(cj.gz);
+        const jobs=(pre&&await pre)||await _mqFetchBoard(signal);
+        {
           if(jobs&&Object.keys(jobs).length>0){
             setLiveJobs(jobs);
             setLiveStatus("done");
@@ -5019,7 +5032,7 @@ export default function App() {
 
   useEffect(()=>{refreshTimer.current=setInterval(()=>setLastRefresh(new Date()),300000);return()=>clearInterval(refreshTimer.current);},[]);
 
-  const login=async u=>{ if(await banGate())return; setUser(u); };
+  const login=async u=>{ _mqStartBoardDownload(); if(await banGate())return; setUser(u); };
   useEffect(()=>{ if(!user||!user.id||guest)return; notifyEmail("device-check"); },[user&&user.id,guest]);
   useEffect(()=>{ const on=!!(user&&user.id&&!guest); setAuthed(on); setUid(on?user.id:null); },[user&&user.id,guest]);
   const pageFiredRef=useRef(new Set());
