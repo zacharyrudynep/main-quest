@@ -579,7 +579,9 @@ function extractHrmos(d, slug) {
     const title = (tm && decode(tm[1]).replace(/\s+/g, ' ').trim()) || parts.find(s => s.length >= 2 && !LABEL.test(s)) || '';
     if (!title || title.length > 200) continue;
     seen.add(id);
-    const place = parts.slice(1).find(s => PLACE.test(s)) || '';
+    // Short text only: some boards put a description teaser in the card, and it mentions
+    // places too (Game Freak's showed whole job descriptions as the "location").
+    const place = parts.slice(1).find(s => s.length <= 80 && PLACE.test(s)) || '';
     jobs.push({ id, title, url: `https://hrmos.co/pages/${slug}/jobs/${id}`, location: place });
   }
   return jobs;

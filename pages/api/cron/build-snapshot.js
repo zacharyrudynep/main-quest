@@ -10,6 +10,7 @@ import { heartbeat } from "../../../lib/heartbeat";
 // Hand the fresh snapshot to the web server in-process so /api/jobs/cache serves it from
 // RAM with no Supabase read (this cron runs in the same Next process). See snapshotStore.
 import { setSnapshot, getSnapshot } from "../../../lib/snapshotStore";
+import { createWorkdayEnricher } from "../../../lib/workdayDetails";
 
 export const config = { maxDuration: 120 };
 
@@ -23,6 +24,9 @@ export default async function handler(req, res) {
   const started = Date.now();
   try {
     // Fetch one ATS feed's raw jobs through the site's own edge-cached proxy.
+    // Workday descriptions: fetched once per posting and kept on disk; up to 120 new ones
+    // per build (the rest fill in on later builds).
+    const wd = createWorkdayEnricher({ budget: 120, concurrency: 3 });
     const fetchRaw = async (platform, slug) => {
       const ctrl = new AbortController();
       // Paged feeds (and Workday's throttle retries) need longer than single-request ones.
@@ -34,7 +38,9 @@ export default async function handler(req, res) {
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         const d = await r.json();
         if (d && d.upstreamUnavailable) throw new Error("upstream unavailable"); // keep last good jobs
-        return d.jobs || [];
+        const jobs = d.jobs || [];
+        clearTimeout(t);
+        return platform === "workday" ? await wd.enrich(jobs) : jobs;
       } finally { clearTimeout(t); }
     };
 
@@ -45,8 +51,11 @@ export default async function handler(req, res) {
       if (prev && prev.gz) previous = JSON.parse(zlib.gunzipSync(Buffer.from(prev.gz, "base64"), { maxOutputLength: 80 * 1024 * 1024 }).toString("utf8"));
     } catch (e) { previous = null; }
     const failedFeeds = [];
+    let dedupeStats = null;
     const map = await buildJobMap({ fetchRaw, concurrency: 12, previous,
-      onFeedError: (platform, slug) => failedFeeds.push(`${platform}:${slug}`) });
+      onFeedError: (platform, slug) => failedFeeds.push(`${platform}:${slug}`),
+      onDedupe: (st) => { dedupeStats = st; } });
+    const wdDetails = wd.save();
     const companies = Object.keys(map).length;
     // Guard against a thin/broken build overwriting a good snapshot.
     if (companies < 40) {
@@ -72,7 +81,7 @@ export default async function handler(req, res) {
     if (error) return res.status(500).json({ ok: false, error: error.message, served: true });
 
     await heartbeat("build-snapshot", true, `${companies} companies${stamped ? "" : " (unstamped)"}${failedFeeds.length ? `, ${failedFeeds.length} feed(s) kept from last build` : ""}`);
-    return res.status(200).json({ ok: true, companies, stamped, bytes: gz.length, ms: Date.now() - started, keptFromLastBuild: failedFeeds });
+    return res.status(200).json({ ok: true, companies, stamped, bytes: gz.length, ms: Date.now() - started, keptFromLastBuild: failedFeeds, workdayDetails: wdDetails, duplicatesRemoved: dedupeStats });
   } catch (e) {
     await heartbeat("build-snapshot", false, e.message);
     return res.status(500).json({ ok: false, error: e.message });

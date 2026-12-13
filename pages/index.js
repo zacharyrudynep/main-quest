@@ -3606,6 +3606,19 @@ async function _ungzB64(b64){
   }catch(e){return null;}
 }
 
+// Start downloading the job board the moment this page's code loads — in parallel with the
+// login checks — when the visitor is going to land on the board (a saved login, or a
+// ?guest=1 link). First-time visitors on the sign-in screen don't download it.
+// fetchLiveJobs uses this once.
+let __mqCachePrefetch=null;
+if(typeof window!=="undefined"){
+  try{
+    let likely=/[?&]guest=1(&|$)/.test(window.location.search);
+    for(let i=0;!likely&&i<window.localStorage.length;i++){ const k=window.localStorage.key(i)||""; if(k.startsWith("sb-")&&k.endsWith("-auth-token")) likely=true; }
+    if(likely) __mqCachePrefetch=fetch("/api/jobs/cache").then(r=>r.ok?r.json():null).catch(()=>null);
+  }catch(e){}
+}
+
 // Opens the full-page upgrade modal from anywhere (top bar, premium locks) without prop-drilling.
 async function banGate(){
   try{
@@ -3888,6 +3901,29 @@ function ATSPill({ats,onClick}){
 }
 
 // ── JOB CARD ──────────────────────────────────────────────────────────────────
+// Placeholder shown where the job list goes while the board loads: rows shaped like the real
+// region → studio rows, gently pulsing, with a thin progress line on top.
+function BoardSkeleton({mobile,pct}){
+  const bar=(w,h,a)=>({height:h,width:w,borderRadius:h/2,background:`rgba(201,168,76,${a})`,animation:"mqskel 1.3s ease-in-out infinite"});
+  const rows=[[["46%","30%"],["58%","22%"],["38%","26%"],["52%","18%"]],[["41%","24%"],["63%","20%"],["49%","28%"]],[["55%","22%"],["36%","30%"]]];
+  return <div aria-busy="true" aria-label="Loading jobs" style={{display:"flex",flexDirection:"column",gap:8}}>
+    <div style={{display:"flex",alignItems:"center",gap:10,padding:"2px 2px 4px"}}>
+      <span style={{fontSize:10.5,color:"rgba(201,168,76,.75)",fontFamily:"'Cinzel',serif",letterSpacing:.4,whiteSpace:"nowrap"}}>Gathering jobs from across the world…</span>
+      <div style={{flex:1,height:3,background:"rgba(201,168,76,.1)",borderRadius:3,overflow:"hidden"}}><div style={{height:"100%",width:`${pct||4}%`,background:"linear-gradient(90deg,#c9a84c,#e8613a)",transition:"width .4s ease"}}/></div>
+    </div>
+    {rows.map((group,g)=><div key={g} style={{border:"1px solid rgba(201,168,76,.14)",borderRadius:12,background:"rgba(201,168,76,.03)",overflow:"hidden"}}>
+      <div style={{display:"flex",alignItems:"center",gap:10,padding:mobile?"11px 12px":"12px 14px",borderBottom:"1px solid rgba(201,168,76,.08)"}}>
+        <div style={{...bar(18,18,.16),borderRadius:5}}/><div style={bar(g===0?"34%":"26%",12,.2)}/><div style={{flex:1}}/><div style={bar(46,14,.12)}/>
+      </div>
+      {group.map(([a,b],i)=><div key={i} style={{display:"flex",alignItems:"center",gap:10,padding:mobile?"10px 12px 10px 22px":"10px 14px 10px 30px",animationDelay:`${(g*4+i)*80}ms`}}>
+        <span style={{width:6,height:6,borderRadius:"50%",background:"rgba(201,168,76,.25)",flexShrink:0}}/>
+        <div style={{flex:1,display:"flex",flexDirection:"column",gap:6}}><div style={bar(a,10,.16)}/><div style={bar(b,7,.08)}/></div>
+        <div style={bar(30,12,.1)}/>
+      </div>)}
+    </div>)}
+  </div>;
+}
+
 const JobCard = memo(function JobCard({job,user,guest,onRequestLogin,onApplied,onShowBreakdown,isPlus,isPremium,onToggleSave,activeBreakdown,flatView,notifyOn,onToggleNotify,applyCounts}) {
   const [flipped,setFlipped]=useState(false);
   const smallBreak=useIsMobile(1024); // on small screens flip the card instead of the cut-off side panel
@@ -4836,8 +4872,8 @@ export default function App() {
     if(isIntro){
       // Shared 15-min cache: if a recent snapshot exists, show the board instantly and skip the loader.
       try{
-        const cr=await fetch("/api/jobs/cache",{signal});
-        const cj=await cr.json();
+        const pre=__mqCachePrefetch; __mqCachePrefetch=null;
+        const cj=(pre&&await pre)||await (await fetch("/api/jobs/cache",{signal})).json();
         if(cj&&cj.fresh&&cj.gz){
           const jobs=await _ungzB64(cj.gz);
           if(jobs&&Object.keys(jobs).length>0){
@@ -5171,17 +5207,21 @@ export default function App() {
         if(session?.user&&!stay){ try{await supabase.auth.signOut();}catch{} if(active)setAuthChecked(true); return; }
         if(session?.user&&active){
           const uid=session.user.id, em=session.user.email;
-          if(await banGate()){ if(active)setAuthChecked(true); return; }
-          let profile=null, applied={}, saved={};
-          try{ const { data }=await supabase.from("profiles").select("*").eq("id",uid).single(); profile=data; }catch{}
-          try{
-            const { data:apps }=await supabase.from("applications").select("*").eq("user_id",uid);
+          // Ban check, profile, applications and saved jobs are loaded together instead of one after
+          // another (that chain held up the whole page by ~2s). A banned user is still signed out
+          // before anything is shown.
+          const _q=(p)=>Promise.resolve(p).then(r=>r||{},()=>({}));
+          const [_banned,_prof,_apps,_sv]=await Promise.all([
+            banGate(),
+            _q(supabase.from("profiles").select("*").eq("id",uid).single()),
+            _q(supabase.from("applications").select("*").eq("user_id",uid)),
+            _q(supabase.from("saved_jobs").select("job_id,saved_at").eq("user_id",uid)),
+          ]);
+          if(_banned){ if(active)setAuthChecked(true); return; }
+          let profile=_prof.data||null, applied={}, saved={};
+          const apps=_apps.data, sv=_sv.data;
             (apps||[]).forEach(a=>{ applied[a.job_id]={ date:a.applied_at, status:a.status||"applied", title:a.job_title, company:a.company, url:a.job_url, salary:a.salary }; });
-          }catch{}
-          try{
-            const { data:sv }=await supabase.from("saved_jobs").select("job_id,saved_at").eq("user_id",uid);
             (sv||[]).forEach(s=>{ saved[s.job_id]={ date:s.saved_at }; });
-          }catch{}
           const profData={...((profile&&profile.data)?profile.data:(profile||{})),email_verified:!!(profile&&profile.email_verified),plan:(profile&&profile.plan)||"basic"};
           if(active)setUser({ id:uid, email:em, name:profile?.name||profData.name||em, applied, saved, profile:profData });
         }
@@ -5224,15 +5264,19 @@ export default function App() {
     patchProfile({ notifyCompanies: next });
   },[user,appAdmin,appPremium,appIsPlus]);
   const removeApplied = async (jobId) => {
+    const _prevApp = user?.applied?.[jobId];
     setUser(prev => { const na = { ...prev.applied }; delete na[jobId]; return { ...prev, applied: na }; });
     if (!user?.id) return;
-    await supabase.from("applications").delete().eq("user_id", user.id).eq("job_id", jobId);
+    const { error } = await supabase.from("applications").delete().eq("user_id", user.id).eq("job_id", jobId).then(r=>r,()=>({error:true}));
+    if (error && _prevApp) { setUser(prev => ({ ...prev, applied: { ...prev.applied, [jobId]: _prevApp } })); setToast("Couldn't remove that application — check your connection and try again."); }
   };
   // Update an application's status (Applied → Response → Interview → Offer / Rejected).
   const setAppStatus = async (jobId, status) => {
+    const _prevStatus = user?.applied?.[jobId]?.status;
     setUser(prev => ({ ...prev, applied: { ...prev.applied, [jobId]: { ...(prev.applied?.[jobId] || {}), status } } }));
     if (!user?.id) return;
-    await supabase.from("applications").update({ status, status_updated_at: new Date().toISOString() }).eq("user_id", user.id).eq("job_id", jobId);
+    const { error } = await supabase.from("applications").update({ status, status_updated_at: new Date().toISOString() }).eq("user_id", user.id).eq("job_id", jobId).then(r=>r,()=>({error:true}));
+    if (error) { setUser(prev => ({ ...prev, applied: { ...prev.applied, [jobId]: { ...(prev.applied?.[jobId] || {}), status: _prevStatus } } })); setToast("Couldn't update that application — check your connection and try again."); return; }
     track("application_status", { company: (user.applied?.[jobId]?.company) || null, meta: { status } });
   };
 
@@ -5243,10 +5287,13 @@ export default function App() {
     const isSaved = !!user?.saved?.[jobId];
     setUser(prev => { const ns = { ...(prev.saved || {}) }; if (isSaved) delete ns[jobId]; else ns[jobId] = { date: new Date().toISOString() }; return { ...prev, saved: ns }; });
     if (!user?.id) return;
+    const _undoSave=()=>{ setUser(prev => { const ns = { ...(prev.saved || {}) }; if (isSaved) ns[jobId] = user.saved[jobId]; else delete ns[jobId]; return { ...prev, saved: ns }; }); setToast("Couldn't update your saved jobs — check your connection and try again."); };
     if (isSaved) {
-      await supabase.from("saved_jobs").delete().eq("user_id", user.id).eq("job_id", jobId);
+      const { error } = await supabase.from("saved_jobs").delete().eq("user_id", user.id).eq("job_id", jobId).then(r=>r,()=>({error:true}));
+      if (error) _undoSave();
     } else {
-      await supabase.from("saved_jobs").upsert({ user_id: user.id, job_id: jobId, job_title: job.title, company: job.company, job_url: job.url, location: job.location || null, salary: job.salary || null, saved_at: new Date().toISOString() }, { onConflict: "user_id,job_id" });
+      const { error } = await supabase.from("saved_jobs").upsert({ user_id: user.id, job_id: jobId, job_title: job.title, company: job.company, job_url: job.url, location: job.location || null, salary: job.salary || null, saved_at: new Date().toISOString() }, { onConflict: "user_id,job_id" }).then(r=>r,()=>({error:true}));
+      if (error) { _undoSave(); return; }
       track("job_save", { jobKey: `${job.company}|${job.title}|${job.location || ""}`, company: job.company });
     }
   }, [user?.id, user?.saved]);
@@ -5648,28 +5695,8 @@ export default function App() {
     return <Auth onLogin={login} onGuest={()=>setGuest(true)} outage={outage}/>;
   }
 
-  // Intro loading screen — shown once after login/guest while the job board's
-  // live listings load, so the board appears fully populated and smooth.
-  if(!introDone){
-    const pct=Math.max(4,Math.max(displayPct,loadProgress)); // randomized numbers, but never below real progress
-    return <div style={{minHeight:"100vh",overflowX:"hidden",background:"radial-gradient(ellipse at 50% 35%, #140d09 0%, #080608 70%)",display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:22,padding:24,textAlign:"center"}}>
-      <div style={{position:"relative",display:"flex",alignItems:"center",justifyContent:"center"}}>
-        <div style={{position:"absolute",width:78,height:78,borderRadius:"50%",border:"2px solid rgba(201,168,76,.15)",borderTopColor:"#c9a84c",animation:"mqspin 1s linear infinite"}}/>
-        <I.Sword s={30} c="#c9a84c"/>
-      </div>
-      <div>
-        <div style={{fontFamily:"'Cinzel',serif",fontSize:20,fontWeight:700,color:"#f0d080",letterSpacing:1.5,marginBottom:5}}>Main Quest</div>
-        <div style={{fontFamily:"'Cinzel',serif",fontSize:12,color:"rgba(244,237,216,.55)",letterSpacing:.5}}>Gathering jobs from across the world…</div>
-      </div>
-      <div style={{width:"min(360px,80vw)"}}>
-        <div style={{height:8,background:"rgba(201,168,76,.1)",border:"1px solid rgba(201,168,76,.2)",borderRadius:20,overflow:"hidden"}}>
-          <div style={{height:"100%",width:`${pct}%`,background:"linear-gradient(90deg,#c9a84c,#e8613a)",borderRadius:20,transition:"width .4s ease",boxShadow:"0 0 12px rgba(232,97,58,.5)"}}/>
-        </div>
-        <div style={{fontSize:11,color:"rgba(201,168,76,.7)",fontFamily:"'Cinzel',serif",marginTop:8,letterSpacing:.5}}>{pct}%</div>
-      </div>
-      <style>{`@keyframes mqspin{to{transform:rotate(360deg)}}`}</style>
-    </div>;
-  }
+  // (The full-screen "Gathering jobs" loader was replaced by the real page with skeleton rows in
+  // the job list while the board loads — see BoardSkeleton.)
 
   const G="linear-gradient(135deg,#c9a84c,#e8613a)";
   const gBg="linear-gradient(135deg,rgba(201,168,76,.2),rgba(232,97,58,.15))";
@@ -5825,7 +5852,8 @@ export default function App() {
           {!hideLocationTabs&&<button onClick={()=>setExpanded({})} title="Collapse all companies, states and countries" style={{background:"rgba(201,168,76,.05)",border:"1px solid rgba(201,168,76,.18)",color:"rgba(244,237,216,.55)",cursor:"pointer",borderRadius:8,fontSize:10,padding:"4px 11px",fontFamily:"'Cinzel',serif",letterSpacing:.3,display:"flex",alignItems:"center",gap:5}}><I.Chevron s={10} c="currentColor" dir="up"/>Close all tabs</button>}</div>
         </div>
         {/* Job tree */}
-        <div style={{display:"flex",flexDirection:"column",gap:8}}>
+        {!introDone&&<BoardSkeleton mobile={mobile} pct={Math.max(4,Math.max(displayPct,loadProgress))}/>}
+        <div style={{display:introDone?"flex":"none",flexDirection:"column",gap:8}}>
           {(hideLocationTabs||jobSort!=="default")?(
             flatJobs.length===0?
               <div style={{textAlign:"center",padding:"48px 20px",color:"rgba(244,237,216,.4)",fontSize:13}}>No jobs match your current filters.</div>

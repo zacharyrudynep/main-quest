@@ -24,3 +24,36 @@ body {
   color: var(--foreground);
   font-family: Arial, Helvetica, sans-serif;
 }
+
+/* ── Main Quest: press feedback (added by scripts/apply-ui-polish.mjs) ── */
+/* Press-in on tap/click. Uses the separate `scale` property so it stacks with any inline
+   transform a button already has (hover lifts, rotations). */
+button, a, [role="button"], summary, label[for] {
+  transition: scale .12s ease, filter .15s ease, transform .15s ease, box-shadow .18s ease, opacity .15s ease;
+}
+html body button:not(:disabled):active,
+html body [role="button"]:not([aria-disabled="true"]):active,
+html body a:active,
+html body summary:active {
+  scale: .96;
+  filter: brightness(.88);
+  transition-duration: .05s;
+}
+/* Keyboard users get a clear gold ring; mouse/touch users don't see it. */
+html body button:focus-visible,
+html body a:focus-visible,
+html body [role="button"]:focus-visible,
+html body summary:focus-visible {
+  outline: 2px solid #f0d080;
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+/* Phones: no hover state that "sticks" after a tap. */
+@media (hover: none) {
+  html body button:not(:disabled):hover { transform: none; filter: none; }
+  html body a:hover { filter: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html body button:active, html body a:active, html body [role="button"]:active { scale: 1; }
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+}
