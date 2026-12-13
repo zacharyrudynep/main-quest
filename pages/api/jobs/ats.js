@@ -69,6 +69,9 @@ export default async function handler(req, res) {
     // Workday's bot protection throttles (HTTP 429) requests that look automated, so
     // these look like the careers page's own XHR: browser UA, JSON accept, and the
     // board's real Origin + Referer (https://{host}/en-US/{site}).
+    // Optional 4th slug part narrows a big shared board to one division by Workday's own
+    // search box, e.g. "warnerbros:wd5:global:WB Games" → only the WB Games postings.
+    const wdSearch = String(slug).split(':').slice(3).join(':').trim();
     const host = (v.url.match(/^https:\/\/[^/]+/) || [''])[0];
     const site = (v.url.match(/\/wday\/cxs\/[^/]+\/([^/]+)\/jobs$/) || [])[1] || '';
     const wdHeaders = {
@@ -96,7 +99,7 @@ export default async function handler(req, res) {
       for (let attempt = 0; attempt < 4; attempt++) {
         let r;
         try {
-          r = await wdFetch({ appliedFacets: {}, limit: 20, offset, searchText: '' }, AbortSignal.timeout(20000));
+          r = await wdFetch({ appliedFacets: {}, limit: 20, offset, searchText: wdSearch }, AbortSignal.timeout(20000));
         } catch (err) {
           attempts.push({ url: v.url, offset, error: String(err.message || err).slice(0, 80) });
           if (attempt < 3) { await sleep(1500 * (attempt + 1)); continue; }
@@ -289,7 +292,8 @@ export default async function handler(req, res) {
           try {
             const r2 = await fetch(nu, { ...opts, signal: AbortSignal.timeout(20000) });
             if (!r2.ok) break;
-            nextRaw = await r2.json();
+            const t2 = await r2.text();
+            try { nextRaw = JSON.parse(t2); } catch { nextRaw = { __html: t2 }; }
             const more = v.pick(nextRaw) || [];
             if (!more.length) break;
             jobs.push(...more);
@@ -384,7 +388,9 @@ function buildVariants(platform, slug) {
       // HRMOS (common in Japan) has no public JSON API, but its board page lists every
       // open position as plain links in the HTML. Parsed by extractHrmos below.
       return [
-        { url: `https://hrmos.co/pages/${encodeURIComponent(slug)}/jobs`, pick: d => extractHrmos(d, slug) },
+        // The board shows 100 per page ("Showing 100 of 455") with ?page=2,3… links.
+        { url: `https://hrmos.co/pages/${encodeURIComponent(slug)}/jobs`, pick: d => extractHrmos(d, slug),
+          nextUrl: (d, have, page) => ((extractHrmos(d, slug) || []).length >= 100) ? `https://hrmos.co/pages/${encodeURIComponent(slug)}/jobs?page=${page + 1}` : null },
       ];
     case 'applytojob':
       return [
