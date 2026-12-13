@@ -33,6 +33,7 @@ export default async function handler(req, res) {
         // studio's jobs from the previous snapshot; only a real 200 counts as "0 jobs".
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         const d = await r.json();
+        if (d && d.upstreamUnavailable) throw new Error("upstream unavailable"); // keep last good jobs
         return d.jobs || [];
       } finally { clearTimeout(t); }
     };

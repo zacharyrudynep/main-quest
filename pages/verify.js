@@ -5,7 +5,7 @@ import { useState, useEffect } from "react";
 import Head from "next/head";
 import { supabase } from "../lib/supabase";
 
-const PLATFORMS = ["greenhouse", "lever", "ashby", "workable", "smartrecruiters", "recruitee", "applytojob", "bamboohr", "paylocity", "jobvite", "personio", "rippling", "breezy", "workday", "dayforce", "teamtailor"];
+const PLATFORMS = ["greenhouse", "lever", "ashby", "workable", "smartrecruiters", "recruitee", "applytojob", "bamboohr", "paylocity", "jobvite", "personio", "rippling", "breezy", "workday", "dayforce", "teamtailor", "hrmos"];
 
 export default function Verify() {
   const [auth, setAuth] = useState("checking"); // checking | ok | denied
@@ -36,14 +36,22 @@ export default function Verify() {
     setTesting(true);
     setResults(null);
     const found = [];
-    for (const platform of PLATFORMS) {
+    const s = slug.trim();
+    // Format-specific slugs only make sense on one platform — testing them everywhere
+    // just produced false "valid" hits and wasted ~30 seconds.
+    const only = /^[^:\s]+:wd\d+:[^:\s]+$/i.test(s) ? ["workday"]
+      : /^[^:\s]+:[^:\s]+$/.test(s) ? ["dayforce"]
+      : /^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(s) ? ["recruitee"]  // studio's own Recruitee careers domain
+      : PLATFORMS;
+    for (const platform of only) {
       try {
-        const r = await fetch(`/api/jobs/ats?platform=${platform}&slug=${encodeURIComponent(slug.trim())}&debug=1`);
+        const r = await fetch(`/api/jobs/ats?platform=${platform}&slug=${encodeURIComponent(s)}&debug=1`);
         const data = await r.json();
         const count = data.count || 0;
-        found.push({ platform, count, ok: count > 0, slugValid: !!data.slugValid });
+        found.push({ platform, count, ok: count > 0, slugValid: !!data.slugValid, blocked: !!data.upstreamUnavailable,
+          via: ((data.attempts || []).find(a => a.via) || {}).via || "" });
       } catch {
-        found.push({ platform, count: 0, ok: false, slugValid: false });
+        found.push({ platform, count: 0, ok: false, slugValid: false, blocked: true });
       }
     }
     setResults(found);
@@ -52,6 +60,7 @@ export default function Verify() {
 
   const working = results?.filter(r => r.ok) || [];
   const validEmpty = results?.filter(r => !r.ok && r.slugValid) || [];
+  const blocked = results?.filter(r => !r.ok && !r.slugValid && r.blocked) || [];
 
   const shell = (inner) => <>
     <Head><title>ATS Verify Tool — Main Quest</title><meta name="robots" content="noindex" /></Head>
@@ -118,6 +127,10 @@ export default function Verify() {
               </div>
             ))}
           </div>
+        ) : blocked.length > 0 ? (
+          <div style={{ color: "#f0d080", marginBottom: 16, padding: 14, background: "rgba(240,208,128,.06)", border: "1px solid rgba(240,208,128,.25)", borderRadius: 8, lineHeight: 1.6 }}>
+            <strong>{blocked.map(b => b.platform).join(", ")}</strong> refused the request (rate-limited or temporarily down){blocked.some(b => b.via) ? ` — sent via ${blocked.find(b => b.via).via}` : ""}. This does <em>not</em> mean the slug is wrong. Wait a few minutes and test again.
+          </div>
         ) : (
           <div style={{ color: "#e07060", marginBottom: 16, padding: 14, background: "rgba(192,50,26,.08)", border: "1px solid rgba(192,50,26,.25)", borderRadius: 8 }}>
             No platform recognized slug "<strong>{slug}</strong>". The slug didn't resolve to a valid board on any platform. Try a different slug — check the studio's careers page URL for the right one, or they may use an ATS we don't support yet.
@@ -127,10 +140,10 @@ export default function Verify() {
           <div style={{ marginBottom: 6, textTransform: "uppercase", letterSpacing: 1 }}>Full results:</div>
           {results.map(r => (
             <div key={r.platform} style={{ display: "flex", justifyContent: "space-between", padding: "4px 0", borderBottom: "1px solid rgba(201,168,76,.06)" }}>
-              <span style={{ color: r.ok ? "#7ecfb3" : r.slugValid ? "#f0d080" : "rgba(244,237,216,.45)" }}>
-                {r.ok ? "✓" : r.slugValid ? "◐" : "✗"} {r.platform}
+              <span style={{ color: r.ok ? "#7ecfb3" : r.slugValid ? "#f0d080" : r.blocked ? "#e8a070" : "rgba(244,237,216,.45)" }}>
+                {r.ok ? "✓" : r.slugValid ? "◐" : r.blocked ? "!" : "✗"} {r.platform}
               </span>
-              <span>{r.ok ? `${r.count} jobs` : r.slugValid ? "valid, 0 jobs" : "no match"}</span>
+              <span>{r.ok ? `${r.count} jobs` : r.slugValid ? "valid, 0 jobs" : r.blocked ? "blocked / rate-limited" : "no match"}{r.via ? ` · via ${r.via}` : ""}</span>
             </div>
           ))}
         </div>

@@ -32,7 +32,9 @@ export default async function handler(req, res) {
   const upstreamFailed = (atts) => atts.length > 0 && atts.every(a => a.error || a.status === 429 || (a.status >= 500 && a.status < 600));
   const UPSTREAM_UNAVAILABLE = (extra) => {
     res.setHeader('Cache-Control', 'no-store');
-    return res.status(502).json({ jobs: [], count: 0, platform, slug, slugValid: false, upstreamUnavailable: true,
+    // 200 + flag, not a 5xx: Cloudflare swaps origin 502 bodies for its own error page,
+    // which hid the explanation from /verify. Callers check `upstreamUnavailable`.
+    return res.status(200).json({ jobs: [], count: 0, platform, slug, slugValid: false, upstreamUnavailable: true,
       note: 'The job site throttled or failed this request — try again shortly.', ...(extra || {}), ...(debug ? { attempts } : {}) });
   };
 
@@ -78,18 +80,34 @@ export default async function handler(req, res) {
       'Referer': `${host}/en-US/${site}`,
     };
     const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+    // Workday's bot protection blocks requests from data-center IPs (our Hetzner server)
+    // for most companies. When WORKDAY_PROXY_URL is set, the same request is relayed
+    // through our Cloudflare Worker (cloudflare/workday-proxy.js) so it leaves from
+    // Cloudflare's network instead. ?via=direct / ?via=proxy force a path for testing.
+    const proxyUrl = process.env.WORKDAY_PROXY_URL || '';
+    const viaProxy = req.query.via === 'proxy' ? !!proxyUrl : req.query.via === 'direct' ? false : !!proxyUrl;
+    const wdFetch = (body, signal) => viaProxy
+      ? fetch(proxyUrl, { method: 'POST', signal, headers: { 'Content-Type': 'application/json', 'x-mq-key': process.env.WORKDAY_PROXY_KEY || '' },
+          body: JSON.stringify({ url: v.url, body }) })
+      : fetch(v.url, { method: 'POST', headers: wdHeaders, body: JSON.stringify(body), signal });
+    attempts.push({ via: viaProxy ? 'cloudflare-worker' : 'direct' });
     // One page, retrying throttles/server errors with back-off (honours Retry-After).
     const getPage = async (offset) => {
       for (let attempt = 0; attempt < 4; attempt++) {
         let r;
         try {
-          r = await fetch(v.url, { method: 'POST', headers: wdHeaders, body: JSON.stringify({ appliedFacets: {}, limit: 20, offset, searchText: '' }), signal: AbortSignal.timeout(20000) });
+          r = await wdFetch({ appliedFacets: {}, limit: 20, offset, searchText: '' }, AbortSignal.timeout(20000));
         } catch (err) {
           attempts.push({ url: v.url, offset, error: String(err.message || err).slice(0, 80) });
           if (attempt < 3) { await sleep(1500 * (attempt + 1)); continue; }
           return null;
         }
         if (r.ok) return await r.json();
+        if (viaProxy && (r.status === 401 || r.status === 403)) {
+          // The Worker refused us — wrong WORKDAY_PROXY_KEY / MQ_KEY, not a bad slug.
+          attempts.push({ url: proxyUrl, status: r.status, offset, error: 'Cloudflare Worker rejected the request — check WORKDAY_PROXY_KEY matches the Worker secret MQ_KEY' });
+          return null;
+        }
         attempts.push({ url: v.url, status: r.status, offset });
         if ((r.status === 429 || r.status >= 500) && attempt < 3) {
           const ra = Number(r.headers.get('retry-after'));
@@ -117,7 +135,7 @@ export default async function handler(req, res) {
       CACHE_HIT();
       return res.status(200).json({ jobs: all, count: all.length, platform, slug, used: v.url, slugValid: true, ...(total && all.length < total ? { partial: true, total } : {}), ...(debug ? { attempts } : {}) });
     }
-    if (!slugValid && upstreamFailed(attempts.filter(a => a.found === undefined))) return UPSTREAM_UNAVAILABLE();
+    if (!slugValid && upstreamFailed(attempts.filter(a => a.found === undefined && !a.via))) return UPSTREAM_UNAVAILABLE();
     CACHE_EMPTY();
     return res.status(200).json({ jobs: [], count: 0, platform, slug, slugValid,
       ...(slugValid ? { used: validVia, note: 'Slug is valid — board exists but has no open postings right now.' } : { note: 'Slug did not resolve to a valid job board.' }),
@@ -291,12 +309,12 @@ function buildVariants(platform, slug) {
       ];
     case 'jobvite':
       return [
-        { url: `https://jobs.jobvite.com/api/v2/company/${slug}/jobs`, pick: d => d.requisitions || d.jobs || [] },
-        { url: `https://app.jobvite.com/CompanyJobs/Careers.aspx?c=${slug}&mode=json`, pick: d => d.jobs || [] },
+        { url: `https://jobs.jobvite.com/api/v2/company/${slug}/jobs`, pick: d => (d && (d.requisitions || d.jobs)) || null },
+        { url: `https://app.jobvite.com/CompanyJobs/Careers.aspx?c=${slug}&mode=json`, pick: d => (d && d.jobs) || null },
       ];
     case 'paylocity':
       return [
-        { url: `https://recruiting.paylocity.com/recruiting/v2/api/jobs/${slug}`, pick: d => d.jobs || d.Jobs || (Array.isArray(d) ? d : []) },
+        { url: `https://recruiting.paylocity.com/recruiting/v2/api/jobs/${slug}`, pick: d => (d && (d.jobs || d.Jobs)) || (Array.isArray(d) ? d : null) },
       ];
     case 'personio':
       // Personio exposes a public XML feed per company. Some accounts are .de, some .com.
