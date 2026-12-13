@@ -26,7 +26,7 @@ export default async function handler(req, res) {
     const fetchRaw = async (platform, slug) => {
       const ctrl = new AbortController();
       // Paged feeds (and Workday's throttle retries) need longer than single-request ones.
-      const t = setTimeout(() => ctrl.abort(), /^(workday|dayforce|smartrecruiters|rippling)$/.test(platform) ? 90000 : 28000);
+      const t = setTimeout(() => ctrl.abort(), /^(workday|dayforce|smartrecruiters|rippling|avature|phenom)$/.test(platform) ? 90000 : 28000);
       try {
         const r = await fetch(`${base}/api/jobs/ats?platform=${platform}&slug=${encodeURIComponent(slug)}`, { signal: ctrl.signal });
         // A failed fetch (throttled/down/timeout) THROWS so buildJobMap keeps that
