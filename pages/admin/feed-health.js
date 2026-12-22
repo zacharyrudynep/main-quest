@@ -1,161 +1,152 @@
-// pages/admin/feed-health.js — owner-only "Feed Health": which job feeds look broken.
-// Data comes from the snapshot build (lib/feedHealth.js) — every ~25 minutes each feed's job
-// count, time and errors are recorded, and problems are listed here (and emailed).
-import Head from "next/head";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { supabase } from "../../lib/supabase";
+// lib/feedHealth.js — feed health monitor.
+//
+// Every snapshot build reports, per job feed (one ATS board), how many jobs came back, how
+// long it took, whether it failed, and how the jobs split between the studios sharing it.
+// This keeps a short history per feed on disk (next to the snapshot) and flags feeds that
+// look broken, so problems like "Spin Master: 35 → 0" or "Cyber Agent stuck at exactly 100"
+// get noticed without checking studios by hand. New serious problems are emailed to the
+// owner (at most one email per 6 hours); everything shows on /admin/feed-health.
+//
+// Issue types (severity):
+//   down          (high)   the feed failed 3+ builds in a row (the board shows its old jobs)
+//   zero          (high)   0 jobs for 2 builds running after usually having 3+
+//   drop          (medium) fewer than 40% of its usual count (usual = 10+)
+//   capped        (medium) the same round number (100/200/500/…) 6 builds running — likely
+//                          cut off at a page limit, like Cyber Agent was
+//   slow          (low)    took over 75% of its time limit — close to timing out
+//   empty-long    (low)    0 jobs for 30+ days — the studio may have moved job sites
+//   never-matched (low)    on a shared board with jobs, a studio got none for 14+ days —
+//                          the board can't tell its jobs apart (see STUDIO_PLACES in board.js)
+import fs from "fs";
+import path from "path";
 
-const GOLD = "#c9a84c";
-const G = "linear-gradient(135deg,#c9a84c,#e8613a)";
-const TEXT = "#f4edd8";
-const SEV = {
-  high:   { label: "Needs fixing", color: "#ff8a7a", bg: "rgba(232,97,58,.12)", border: "rgba(232,97,58,.45)" },
-  medium: { label: "Worth a look", color: "#f0d080", bg: "rgba(240,208,128,.08)", border: "rgba(240,208,128,.35)" },
-  low:    { label: "FYI",          color: "#a8c8e0", bg: "rgba(168,200,224,.06)", border: "rgba(168,200,224,.25)" },
+const FILE = process.env.FEED_HEALTH_FILE
+  || (process.env.SNAPSHOT_FILE ? path.join(path.dirname(process.env.SNAPSHOT_FILE), "mq_feed_health.json") : path.join(process.cwd(), ".mq_feed_health.json"));
+const HISTORY = 24;                      // builds of history kept per feed
+const DAY = 86400000;
+const EMAIL_GAP_MS = 6 * 60 * 60 * 1000; // at most one alert email per 6h
+const FORGET_AFTER = 7 * DAY;            // feeds removed from studios.js drop out after a week
+// Page sizes job sites cut off at. Only 100+ — 20/25/50 turned out to be real counts far
+// more often than cut-offs (Pokémon, Stillfront, Framestore, CIG all genuinely had 25/50).
+const ROUND = new Set([100, 200, 250, 500, 1000, 2000]);
+const REALERT_MS = 24 * 60 * 60 * 1000; // don't email about the same problem twice within a day
+const PAGED = /^(workday|dayforce|smartrecruiters|rippling|avature|phenom)$/;
+
+export const ISSUE_INFO = {
+  down:            { sev: "high",   label: "Failing",            what: "The feed failed 3+ builds in a row. The board is still showing its jobs from the last good build." },
+  zero:            { sev: "high",   label: "Dropped to zero",    what: "Usually has jobs, now returns none. The board link may have changed or the slug broke." },
+  drop:            { sev: "medium", label: "Big drop",           what: "Far fewer jobs than usual — may be partly failing, or a filter/slug change." },
+  capped:          { sev: "medium", label: "Stuck at a round number", what: "Exactly 100/200/500… jobs build after build — probably cut off at a page limit." },
+  slow:            { sev: "low",    label: "Slow",               what: "Close to its time limit; if it gets slower it will start timing out." },
+  "empty-long":    { sev: "low",    label: "Empty 30+ days",     what: "No jobs for a month — the studio may have moved to a different job site." },
+  "never-matched": { sev: "low",    label: "Studio never matched", what: "Shares a board with other studios but none of the jobs get assigned to it." },
 };
 
-async function authHeaders() {
-  try { const { data } = await supabase.auth.getSession(); const tk = data && data.session && data.session.access_token; return tk ? { Authorization: `Bearer ${tk}` } : {}; }
-  catch (e) { return {}; }
+export function readHealth() {
+  try { const j = JSON.parse(fs.readFileSync(FILE, "utf8")); if (j && typeof j === "object") return { feeds: {}, mutes: {}, alerted: {}, ...j }; } catch (e) {}
+  return { feeds: {}, mutes: {}, alerted: {}, lastBuild: null, lastEmailAt: 0 };
 }
-const ago = (t) => { if (!t) return "never"; const m = Math.round((Date.now() - t) / 60000); if (m < 60) return `${m}m ago`; const h = Math.round(m / 60); return h < 48 ? `${h}h ago` : `${Math.round(h / 24)}d ago`; };
-
-function Spark({ data }) {
-  const pts = (data || []).map((v) => (v == null ? null : v));
-  const max = Math.max(1, ...pts.filter((v) => v != null));
-  const w = 84, h = 22, step = pts.length > 1 ? w / (pts.length - 1) : w;
-  let d = "", pen = false;
-  pts.forEach((v, i) => { if (v == null) { pen = false; return; } const x = i * step, y = h - 2 - (v / max) * (h - 4); d += `${pen ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)} `; pen = true; });
-  return <svg width={w} height={h} style={{ display: "block" }} aria-hidden="true">
-    <path d={d} fill="none" stroke={GOLD} strokeWidth="1.5" strokeLinejoin="round" strokeLinecap="round" />
-    {pts.map((v, i) => v == null ? <circle key={i} cx={i * step} cy={h / 2} r="2" fill="#e8613a" /> : null)}
-  </svg>;
+export function writeHealth(h) {
+  try { const tmp = FILE + ".tmp"; fs.writeFileSync(tmp, JSON.stringify(h)); fs.renameSync(tmp, FILE); return true; } catch (e) { return false; }
 }
 
-export default function FeedHealth() {
-  const [phase, setPhase] = useState("loading");
-  const [data, setData] = useState(null);
-  const [q, setQ] = useState("");
-  const [sort, setSort] = useState("problems");
-  const [busy, setBusy] = useState("");
+const median = (a) => { if (!a.length) return 0; const s = [...a].sort((x, y) => x - y); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
 
-  const load = useCallback(async () => {
-    try {
-      const r = await fetch("/api/admin/feed-health", { headers: await authHeaders() });
-      if (r.status === 401 || r.status === 403) { setPhase("denied"); return; }
-      setData(await r.json()); setPhase("ready");
-    } catch (e) { setPhase((p) => (p === "loading" ? "denied" : p)); }
-  }, []);
-  useEffect(() => { load(); }, [load]);
+function issuesFor(key, f, now) {
+  const out = [];
+  const add = (type, detail) => out.push({ id: `${key}|${type}`, key, type, sev: ISSUE_INFO[type].sev, detail, studios: f.studios });
+  const hist = f.history || [];
+  const last = hist[hist.length - 1];
+  if (!last) return out;
+  if (f.errStreak >= 3) add("down", `failed ${f.errStreak} builds in a row — last error: ${f.lastError || "unknown"}`);
+  if (last.n == null) return out; // errored this build; nothing else to judge
+  const prior = hist.slice(0, -1).filter((h) => h.n != null).slice(-10).map((h) => h.n);
+  const usual = prior.length >= 3 ? median(prior) : null;
+  // Zero must hold for 2 builds running — one empty answer is usually a hiccup.
+  const prevOk = hist.slice(0, -1).filter((h) => h.n != null).slice(-1)[0];
+  const priorUsual = prior.slice(0, -1).length >= 3 ? median(prior.slice(0, -1)) : usual;
+  if (usual != null && last.n === 0 && prevOk && prevOk.n === 0 && priorUsual >= 3) add("zero", `0 jobs for 2+ builds, usually ${Math.round(priorUsual)}`);
+  else if (usual != null && last.n > 0 && usual >= 10 && last.n < usual * 0.4) add("drop", `${last.n} jobs now, usually ${Math.round(usual)}`);
+  const ok6 = hist.filter((h) => h.n != null).slice(-6);
+  if (ok6.length === 6 && ROUND.has(last.n) && ok6.every((h) => h.n === last.n)) add("capped", `exactly ${last.n} jobs, 6 builds running`);
+  const limit = PAGED.test(f.platform) ? 90000 : 28000;
+  if (last.ms > limit * 0.75) add("slow", `took ${Math.round(last.ms / 1000)}s of its ${limit / 1000}s limit`);
+  if (last.n === 0 && f.zeroSince && now - f.zeroSince > 30 * DAY) add("empty-long", `no jobs since ${new Date(f.zeroSince).toISOString().slice(0, 10)}`);
+  if (f.studios.length > 1 && last.n >= 10 && f.memberZeroSince) {
+    for (const [nm, since] of Object.entries(f.memberZeroSince)) {
+      if (since && now - since > 14 * DAY) out.push({ id: `${key}|never-matched|${nm}`, key, type: "never-matched", sev: "low", detail: `${nm} has had no jobs from this board since ${new Date(since).toISOString().slice(0, 10)}`, studios: f.studios, studio: nm });
+    }
+  }
+  return out;
+}
 
-  const act = async (action, id, days) => {
-    setBusy(id);
-    try { await fetch("/api/admin/feed-health", { method: "POST", headers: { "Content-Type": "application/json", ...(await authHeaders()) }, body: JSON.stringify({ action, id, days }) }); await load(); }
-    finally { setBusy(""); }
-  };
+// Call once per snapshot build with every feed's result. `fetchMs` (optional) maps
+// "platform:slug" → time spent fetching the board itself (so extra work done after the
+// fetch, like Workday descriptions, doesn't count as the feed being slow).
+export async function recordBuild(results, { fetchMs = {}, email = true } = {}) {
+  const h = readHealth();
+  const now = Date.now();
+  const seen = new Set();
+  for (const r of results) {
+    const key = `${r.platform}:${r.slug}`;
+    seen.add(key);
+    const f = h.feeds[key] || { platform: r.platform, slug: r.slug, history: [], errStreak: 0, zeroSince: null, memberZeroSince: {} };
+    f.platform = r.platform; f.slug = r.slug; f.studios = r.studios; f.lastSeen = now;
+    const ms = fetchMs[key] != null ? fetchMs[key] : r.ms;
+    if (r.error) { f.errStreak = (f.errStreak || 0) + 1; f.lastError = r.error; f.history.push({ t: now, n: null, ms }); }
+    else {
+      f.errStreak = 0; f.lastOk = now; f.history.push({ t: now, n: r.raw, ms });
+      if (r.raw === 0) f.zeroSince = f.zeroSince || now; else { f.zeroSince = null; f.lastNonZero = now; }
+      const mz = f.memberZeroSince || {};
+      for (const nm of r.studios) { const c = r.perStudio ? r.perStudio[nm] || 0 : 0; if (c > 0) mz[nm] = null; else mz[nm] = mz[nm] || now; }
+      for (const nm of Object.keys(mz)) if (!r.studios.includes(nm)) delete mz[nm];
+      f.memberZeroSince = mz; f.perStudio = r.perStudio;
+    }
+    if (f.history.length > HISTORY) f.history = f.history.slice(-HISTORY);
+    h.feeds[key] = f;
+  }
+  for (const [key, f] of Object.entries(h.feeds)) if (!seen.has(key) && now - (f.lastSeen || 0) > FORGET_AFTER) delete h.feeds[key];
+  for (const [id, until] of Object.entries(h.mutes || {})) if (until < now) delete h.mutes[id];
 
-  const issueKeys = useMemo(() => new Set((data?.issues || []).map((i) => i.key)), [data]);
-  const feeds = useMemo(() => {
-    const ql = q.trim().toLowerCase();
-    let list = (data?.feeds || []).filter((f) => !ql || f.key.toLowerCase().includes(ql) || f.studios.some((s) => s.toLowerCase().includes(ql)));
-    const by = {
-      problems: (a, b) => (issueKeys.has(b.key) - issueKeys.has(a.key)) || (b.errStreak - a.errStreak) || a.studios[0].localeCompare(b.studios[0]),
-      jobs: (a, b) => (b.jobs ?? -1) - (a.jobs ?? -1),
-      slowest: (a, b) => b.ms - a.ms,
-      name: (a, b) => a.studios[0].localeCompare(b.studios[0]),
-    }[sort];
-    return [...list].sort(by);
-  }, [data, q, sort, issueKeys]);
+  const issues = [];
+  for (const [key, f] of Object.entries(h.feeds)) if (seen.has(key)) issues.push(...issuesFor(key, f, now));
+  const live = issues.filter((i) => !(h.mutes && h.mutes[i.id]));
+  const liveIds = new Set(live.map((i) => i.id));
+  h.lastAlerted = h.lastAlerted || {};
+  for (const [id, t] of Object.entries(h.lastAlerted)) if (now - t > 7 * DAY) delete h.lastAlerted[id];
+  const fresh = live.filter((i) => i.sev !== "low" && !h.alerted[i.id] && !(h.lastAlerted[i.id] && now - h.lastAlerted[i.id] < REALERT_MS));
+  const recovered = Object.keys(h.alerted).filter((id) => !liveIds.has(id));
 
-  const issues = data?.issues || [];
-  const grouped = ["high", "medium", "low"].map((s) => [s, issues.filter((i) => i.sev === s)]).filter(([, l]) => l.length);
-  const card = { background: "rgba(16,10,22,.6)", border: "1px solid rgba(201,168,76,.18)", borderRadius: 12, padding: 16 };
-  const chip = (on) => ({ background: on ? "rgba(201,168,76,.16)" : "rgba(244,237,216,.04)", border: `1px solid ${on ? "rgba(201,168,76,.5)" : "rgba(244,237,216,.12)"}`, color: on ? "#f0d080" : TEXT, borderRadius: 20, padding: "5px 11px", fontSize: 12, fontWeight: 700, cursor: "pointer" });
-  const small = { background: "rgba(201,168,76,.08)", border: "1px solid rgba(201,168,76,.3)", color: GOLD, borderRadius: 8, padding: "4px 9px", fontSize: 11.5, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap" };
-  const verifyHref = (f) => `/verify?platform=${encodeURIComponent(f.platform || "")}&slug=${encodeURIComponent(f.slug || "")}`;
+  let emailed = false;
+  if (email && fresh.length && now - (h.lastEmailAt || 0) > EMAIL_GAP_MS) {
+    emailed = await sendAlert(fresh, recovered.map((id) => h.alerted[id]).filter(Boolean)).catch(() => false);
+    if (emailed) {
+      h.lastEmailAt = now;
+      for (const i of fresh) { h.alerted[i.id] = { at: now, label: `${i.studios.join(", ")} — ${ISSUE_INFO[i.type].label}` }; h.lastAlerted[i.id] = now; }
+      for (const id of recovered) delete h.alerted[id];
+    }
+  }
+  if (!emailed) for (const id of recovered) delete h.alerted[id]; // recovered quietly
+  h.lastBuild = { at: now, feeds: results.length, issues: live.length };
+  h.issues = live;
+  writeHealth(h);
+  return { issues: live.length, high: live.filter((i) => i.sev === "high").length, emailed };
+}
 
-  return (
-    <>
-      <Head><title>Main Quest — Feed Health</title><meta name="robots" content="noindex" /></Head>
-      <div style={{ minHeight: "100vh", background: "radial-gradient(1100px 620px at 50% -12%, rgba(139,32,32,.14), transparent), #080608", color: TEXT, fontFamily: "system-ui,-apple-system,Segoe UI,Roboto,sans-serif", padding: "28px 18px 80px" }}>
-        <div style={{ maxWidth: 1080, margin: "0 auto", display: "flex", flexDirection: "column", gap: 14 }}>
-          <div style={{ display: "flex", alignItems: "baseline", gap: 12, flexWrap: "wrap" }}>
-            <div style={{ fontFamily: "'Cinzel Decorative',serif", fontSize: 22, fontWeight: 700, background: G, WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent" }}>Feed Health</div>
-            <a href="/admin/companies" style={{ color: GOLD, fontSize: 13 }}>Company Editor</a>
-            <a href="/admin/ats-detect" style={{ color: GOLD, fontSize: 13 }}>ATS Detector</a>
-            <a href="/verify" style={{ color: GOLD, fontSize: 13 }}>Verify a slug</a>
-          </div>
-
-          {phase === "loading" && <div style={card}>Loading…</div>}
-          {phase === "denied" && <div style={card}>Sign in as the owner on the <a href="/" style={{ color: GOLD }}>board</a> (or via <a href="/break-glass" style={{ color: GOLD }}>break-glass</a>), then reload.</div>}
-
-          {phase === "ready" && <>
-            <div style={{ ...card, display: "flex", gap: 22, flexWrap: "wrap", fontSize: 13 }}>
-              <div><div style={{ color: "rgba(244,237,216,.55)", fontSize: 11 }}>Last build</div><div style={{ fontWeight: 700 }}>{data.lastBuild ? ago(data.lastBuild.at) : "none yet"}</div></div>
-              <div><div style={{ color: "rgba(244,237,216,.55)", fontSize: 11 }}>Feeds</div><div style={{ fontWeight: 700 }}>{data.feeds.length}</div></div>
-              <div><div style={{ color: "rgba(244,237,216,.55)", fontSize: 11 }}>Problems</div><div style={{ fontWeight: 700, color: issues.some((i) => i.sev === "high") ? "#ff8a7a" : issues.length ? "#f0d080" : "#7ecfb3" }}>{issues.length || "none"}</div></div>
-              <div><div style={{ color: "rgba(244,237,216,.55)", fontSize: 11 }}>Last alert email</div><div style={{ fontWeight: 700 }}>{data.lastEmailAt ? ago(data.lastEmailAt) : "never"}</div></div>
-              {!data.lastBuild && <div style={{ flexBasis: "100%", color: "rgba(244,237,216,.6)" }}>Nothing recorded yet — the next snapshot build fills this in. Drops and round-number checks need 3–4 builds of history (about 2 hours).</div>}
-            </div>
-
-            {grouped.length === 0 && data.lastBuild && <div style={{ ...card, color: "#7ecfb3" }}>All feeds look healthy.</div>}
-            {grouped.map(([sev, list]) => <div key={sev} style={{ ...card, background: SEV[sev].bg, borderColor: SEV[sev].border }}>
-              <div style={{ fontFamily: "'Cinzel',serif", fontWeight: 700, color: SEV[sev].color, marginBottom: 10 }}>{SEV[sev].label} · {list.length}</div>
-              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                {list.map((i) => {
-                  const f = data.feeds.find((x) => x.key === i.key) || { platform: i.key.split(":")[0], slug: i.key.slice(i.key.indexOf(":") + 1) };
-                  return <div key={i.id} style={{ display: "flex", gap: 12, alignItems: "flex-start", flexWrap: "wrap", borderTop: "1px solid rgba(244,237,216,.07)", paddingTop: 10 }}>
-                    <div style={{ flex: "1 1 360px", minWidth: 0 }}>
-                      <div style={{ fontWeight: 700 }}>{i.studio || i.studios.join(", ")} <span style={{ color: SEV[sev].color, fontWeight: 600, fontSize: 12 }}>— {i.label}</span></div>
-                      <div style={{ fontSize: 13, color: "rgba(244,237,216,.75)", marginTop: 2 }}>{i.detail}</div>
-                      <div style={{ fontSize: 12, color: "rgba(244,237,216,.45)", marginTop: 2 }}>{i.what}</div>
-                      <div style={{ fontSize: 11.5, color: "rgba(244,237,216,.4)", marginTop: 3, fontFamily: "ui-monospace,Menlo,monospace" }}>{i.key}</div>
-                    </div>
-                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                      <a href={verifyHref(f)} target="_blank" rel="noreferrer" style={{ ...small, textDecoration: "none" }}>Check on /verify</a>
-                      <button disabled={busy === i.id} onClick={() => act("mute", i.id, 7)} style={small}>Hide 7 days</button>
-                      <button disabled={busy === i.id} onClick={() => act("mute", i.id, 90)} style={small}>Hide 90 days</button>
-                    </div>
-                  </div>;
-                })}
-              </div>
-            </div>)}
-
-            {data.muted.length > 0 && <div style={{ ...card, fontSize: 12.5 }}>
-              <div style={{ fontWeight: 700, marginBottom: 6, color: "rgba(244,237,216,.7)" }}>Hidden</div>
-              {data.muted.map((m) => <div key={m.id} style={{ display: "flex", gap: 10, alignItems: "center", padding: "3px 0" }}>
-                <span style={{ fontFamily: "ui-monospace,Menlo,monospace", color: "rgba(244,237,216,.6)", flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{m.id}</span>
-                <span style={{ color: "rgba(244,237,216,.45)" }}>until {new Date(m.until).toLocaleDateString()}</span>
-                <button onClick={() => act("unmute", m.id)} style={small}>Show</button>
-              </div>)}
-            </div>}
-
-            <div style={card}>
-              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginBottom: 10 }}>
-                <div style={{ fontFamily: "'Cinzel',serif", fontWeight: 700, color: GOLD, marginRight: 6 }}>All feeds</div>
-                <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search studio or slug" style={{ background: "rgba(201,168,76,.07)", border: "1px solid rgba(201,168,76,.22)", color: TEXT, borderRadius: 8, padding: "6px 10px", fontSize: 13, minWidth: 200 }} />
-                {[["problems", "Problems first"], ["jobs", "Most jobs"], ["slowest", "Slowest"], ["name", "A–Z"]].map(([k, l]) => <button key={k} onClick={() => setSort(k)} style={chip(sort === k)}>{l}</button>)}
-              </div>
-              <div style={{ overflowX: "auto" }}>
-                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
-                  <thead><tr style={{ color: "rgba(244,237,216,.5)", textAlign: "left" }}>
-                    <th style={{ padding: "6px 8px" }}>Studio(s)</th><th style={{ padding: "6px 8px" }}>Feed</th><th style={{ padding: "6px 8px", textAlign: "right" }}>Jobs</th><th style={{ padding: "6px 8px", textAlign: "right" }}>Usual</th><th style={{ padding: "6px 8px" }}>Last 12 builds</th><th style={{ padding: "6px 8px", textAlign: "right" }}>Time</th><th style={{ padding: "6px 8px" }}>Status</th>
-                  </tr></thead>
-                  <tbody>{feeds.map((f) => <tr key={f.key} style={{ borderTop: "1px solid rgba(244,237,216,.06)", background: issueKeys.has(f.key) ? "rgba(232,97,58,.05)" : "transparent" }}>
-                    <td style={{ padding: "6px 8px", maxWidth: 260 }} title={f.perStudio ? Object.entries(f.perStudio).map(([n, c]) => `${n}: ${c}`).join("\n") : ""}>{f.studios.join(", ")}</td>
-                    <td style={{ padding: "6px 8px", fontFamily: "ui-monospace,Menlo,monospace", color: "rgba(244,237,216,.6)", maxWidth: 280, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}><a href={verifyHref(f)} target="_blank" rel="noreferrer" style={{ color: "inherit" }}>{f.key}</a></td>
-                    <td style={{ padding: "6px 8px", textAlign: "right", fontWeight: 700 }}>{f.jobs == null ? "—" : f.jobs}</td>
-                    <td style={{ padding: "6px 8px", textAlign: "right", color: "rgba(244,237,216,.55)" }}>{f.usual == null ? "—" : Math.round(f.usual)}</td>
-                    <td style={{ padding: "6px 8px" }}><Spark data={f.trend} /></td>
-                    <td style={{ padding: "6px 8px", textAlign: "right", color: f.ms > 60000 ? "#f0d080" : "rgba(244,237,216,.55)" }}>{(f.ms / 1000).toFixed(1)}s</td>
-                    <td style={{ padding: "6px 8px", color: f.errStreak ? "#ff8a7a" : "#7ecfb3", whiteSpace: "nowrap" }} title={f.lastError || ""}>{f.errStreak ? `failing ×${f.errStreak}` : "ok"}</td>
-                  </tr>)}</tbody>
-                </table>
-              </div>
-            </div>
-          </>}
-        </div>
-      </div>
-    </>
-  );
+async function sendAlert(fresh, recoveredLabels) {
+  const to = process.env.FEED_HEALTH_EMAIL || process.env.ADMIN_EMAIL || process.env.SUPPORT_EMAIL;
+  if (!to || !process.env.RESEND_API_KEY) return false;
+  const { Resend } = await import("resend");
+  const resend = new Resend(process.env.RESEND_API_KEY);
+  const FROM = process.env.RESEND_FROM || "Main Quest <onboarding@resend.dev>";
+  const SITE = process.env.NEXT_PUBLIC_SITE_URL || "https://mainquestjobs.com";
+  const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const rows = fresh.map((i) => `<tr><td style="padding:6px 10px 6px 0;vertical-align:top;color:${i.sev === "high" ? "#b3261e" : "#8a6d1f"};font-weight:bold;white-space:nowrap;">${esc(ISSUE_INFO[i.type].label)}</td><td style="padding:6px 0;"><strong>${esc(i.studios.join(", "))}</strong><br><span style="color:#555;">${esc(i.detail)}</span><br><span style="color:#999;font-size:12px;">${esc(i.key)}</span></td></tr>`).join("");
+  const rec = recoveredLabels.length ? `<p style="margin-top:16px;color:#2e7d32;font-size:13px;"><strong>Recovered:</strong> ${esc(recoveredLabels.map((r) => r.label).join(" · "))}</p>` : "";
+  const html = `<div style="font-family:Arial,Helvetica,sans-serif;max-width:600px;margin:0 auto;color:#222;">
+    <div style="font-family:Georgia,serif;font-size:18px;color:#8a6d1f;font-weight:bold;margin-bottom:12px;">Main Quest — ${fresh.length} job feed${fresh.length === 1 ? "" : "s"} need${fresh.length === 1 ? "s" : ""} a look</div>
+    <table style="font-size:14px;line-height:1.45;border-collapse:collapse;">${rows}</table>${rec}
+    <p style="margin-top:18px;font-size:13px;"><a href="${SITE}/admin/feed-health" style="color:#8a6d1f;">Open Feed Health</a> · <a href="${SITE}/verify" style="color:#8a6d1f;">Check a slug on /verify</a></p></div>`;
+  await resend.emails.send({ from: FROM, to, subject: `[Main Quest] ${fresh.length} job feed${fresh.length === 1 ? "" : "s"} need${fresh.length === 1 ? "s" : ""} a look`, html });
+  return true;
 }

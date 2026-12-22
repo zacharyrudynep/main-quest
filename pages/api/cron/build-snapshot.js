@@ -22,7 +22,13 @@ export default async function handler(req, res) {
   const authorized = secret && (auth === `Bearer ${secret}` || req.query.key === secret);
   if (secret && !authorized) return res.status(401).json({ error: "unauthorized" });
 
-  const base = process.env.NEXT_PUBLIC_SITE_URL || "https://mainquestjobs.com";
+  const publicBase = process.env.NEXT_PUBLIC_SITE_URL || "https://mainquestjobs.com";
+  // Fetch feeds from this same server directly, not through the public domain: going via
+  // Cloudflare meant the build could be handed a CACHED copy of a feed's answer — including a
+  // bad "0 jobs" answer from a moment when the job site was throttling us — for up to an
+  // hour. Falls back to the public URL if the local port isn't reachable.
+  const localBase = process.env.SNAPSHOT_FETCH_BASE || `http://127.0.0.1:${process.env.PORT || 3000}`;
+  let base = localBase;
   const started = Date.now();
   try {
     // Fetch one ATS feed's raw jobs through the site's own edge-cached proxy.
@@ -36,12 +42,22 @@ export default async function handler(req, res) {
       // Paged feeds (and Workday's throttle retries) need longer than single-request ones.
       const t = setTimeout(() => ctrl.abort(), /^(workday|dayforce|smartrecruiters|rippling|avature|phenom)$/.test(platform) ? 90000 : 28000);
       try {
-        const r = await fetch(`${base}/api/jobs/ats?platform=${platform}&slug=${encodeURIComponent(slug)}`, { signal: ctrl.signal });
+        const q = `/api/jobs/ats?platform=${platform}&slug=${encodeURIComponent(slug)}`;
+        let r;
+        try { r = await fetch(`${base}${q}`, { signal: ctrl.signal }); }
+        catch (e) {
+          if (base === localBase && !ctrl.signal.aborted) { base = publicBase; r = await fetch(`${base}${q}`, { signal: ctrl.signal }); }
+          else throw e;
+        }
         // A failed fetch (throttled/down/timeout) THROWS so buildJobMap keeps that
         // studio's jobs from the previous snapshot; only a real 200 counts as "0 jobs".
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         const d = await r.json();
         if (d && d.upstreamUnavailable) throw new Error("upstream unavailable"); // keep last good jobs
+        // "Not a valid board" for a feed that's in studios.js is almost always a one-off bad
+        // answer (throttling, a challenge page) — keep its last good jobs rather than wiping
+        // them. A slug that is really dead shows up on Feed Health as "Failing".
+        if (d && d.slugValid === false && !(d.jobs || []).length) throw new Error("not a valid board this time");
         const jobs = d.jobs || [];
         clearTimeout(t);
         fetchMs[`${platform}:${slug}`] = Date.now() - t0;

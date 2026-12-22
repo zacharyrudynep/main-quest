@@ -29,7 +29,12 @@ export default async function handler(req, res) {
   // The job site itself throttled us or errored (429 / 5xx / network) and we got nothing.
   // That is NOT "this studio has no jobs" — answer 502 and never cache it, so the CDN
   // doesn't serve "0 jobs" for an hour and the snapshot build keeps the last good jobs.
-  const upstreamFailed = (atts) => atts.length > 0 && atts.every(a => a.error || a.status === 429 || (a.status >= 500 && a.status < 600));
+  // Any attempt throttled (429), erroring (5xx) or unreachable, and none found a board →
+  // treat it as "the job site failed this time", not "this slug is invalid". (It used to
+  // require EVERY attempt to fail that way, but Workable's first URL always answers 401, so a
+  // throttled Workable board looked like a dead slug — Sperasoft/Nexus/Smoking Gun flapping
+  // to 0 jobs and dropping off the board.)
+  const upstreamFailed = (atts) => atts.some(a => a.error || a.status === 429 || (a.status >= 500 && a.status < 600));
   const UPSTREAM_UNAVAILABLE = (extra) => {
     res.setHeader('Cache-Control', 'no-store');
     // 200 + flag, not a 5xx: Cloudflare swaps origin 502 bodies for its own error page,
@@ -139,7 +144,7 @@ export default async function handler(req, res) {
       return res.status(200).json({ jobs: all, count: all.length, platform, slug, used: v.url, slugValid: true, ...(total && all.length < total ? { partial: true, total } : {}), ...(debug ? { attempts } : {}) });
     }
     if (!slugValid && upstreamFailed(attempts.filter(a => a.found === undefined && !a.via))) return UPSTREAM_UNAVAILABLE();
-    CACHE_EMPTY();
+    if (slugValid) CACHE_EMPTY(); else res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json({ jobs: [], count: 0, platform, slug, slugValid,
       ...(slugValid ? { used: validVia, note: 'Slug is valid — board exists but has no open postings right now.' } : { note: 'Slug did not resolve to a valid job board.' }),
       ...(debug ? { attempts } : {}) });
@@ -219,7 +224,7 @@ export default async function handler(req, res) {
       return res.status(200).json({ jobs: all, count: all.length, platform, slug, used: host, slugValid: true, ...(total && all.length < total ? { partial: true, total } : {}), ...(debug ? { attempts } : {}) });
     }
     if (!slugValid && upstreamFailed(attempts.filter(a => a.found === undefined && !a.via))) return UPSTREAM_UNAVAILABLE();
-    CACHE_EMPTY();
+    if (slugValid) CACHE_EMPTY(); else res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json({ jobs: [], count: 0, platform, slug, slugValid,
       ...(slugValid ? { used: validVia, note: 'Slug is valid — board exists but has no open postings right now.' } : { note: 'Slug did not resolve to a valid job board.' }),
       ...(debug ? { attempts } : {}) });
@@ -255,7 +260,7 @@ export default async function handler(req, res) {
     } catch (err) {
       attempts.push({ url: v.url, error: err.message.slice(0, 80) });
     }
-    CACHE_EMPTY();
+    if (slugValid) CACHE_EMPTY(); else res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json({ jobs: [], count: 0, platform, slug, slugValid,
       ...(slugValid ? { used: validVia, note: 'Slug is valid — board exists but has no open postings right now.' } : { note: 'Slug did not resolve to a valid job board.' }),
       ...(debug ? { attempts } : {}) });
@@ -314,7 +319,7 @@ export default async function handler(req, res) {
   // No jobs returned. Report whether the slug itself is valid (exists but empty)
   // versus not found at all, so the verifier can tell the difference.
   if (!slugValid && upstreamFailed(attempts)) return UPSTREAM_UNAVAILABLE();
-  CACHE_EMPTY();
+  if (slugValid) CACHE_EMPTY(); else res.setHeader('Cache-Control', 'no-store');
   return res.status(200).json({
     jobs: [],
     count: 0,
