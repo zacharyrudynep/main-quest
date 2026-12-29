@@ -151,7 +151,7 @@ export default function AtsDetect() {
         <div style={{ maxWidth: 1100, margin: "0 auto" }}>
           <AdminNav page="/admin/ats-detect" />
           <div style={{ fontFamily: "'Cinzel',serif", fontSize: 18, fontWeight: 800, color: "#f0d080", marginBottom: 10 }}>ATS Detector</div>
-          <div style={{ display: "flex", gap: 14, flexWrap: "wrap", marginBottom: 14, fontSize: 12.5 }}>{[["/verify","Verify a slug"],["/trends","Hiring Trends"]].map(([h,l]) => <a key={h} href={h} style={{ color: GOLD, textDecoration: "none" }}>{l} →</a>)}</div>
+          <div style={{ display: "flex", gap: 14, flexWrap: "wrap", marginBottom: 14, fontSize: 12.5 }}>{[["/trends","Hiring Trends"]].map(([h,l]) => <a key={h} href={h} style={{ color: GOLD, textDecoration: "none" }}>{l} →</a>)}</div>
           <div style={{ fontSize: 12.5, color: "rgba(244,237,216,.5)", marginBottom: 18, lineHeight: 1.6 }}>
             Checks the careers page of every studio with no job feed, finds the job platform it uses, and verifies the board. Nothing changes until you add selected studios.
           </div>
@@ -235,7 +235,7 @@ export default function AtsDetect() {
                 {rows.length > 600 && <div style={{ padding: 10, fontSize: 11.5, color: "rgba(244,237,216,.45)" }}>Showing 600 of {rows.length} — use the filter or Export CSV for the rest.</div>}
               </div>
               <div style={{ marginTop: 10, fontSize: 11.5, color: "rgba(244,237,216,.4)", lineHeight: 1.6 }}>
-                Unconfirmed rows can still be added (fix the slug first if it looks wrong); test a slug on <a href="/verify" style={{ color: GOLD }}>/verify</a> if unsure. Studios that already have a feed are never overwritten.
+                Unconfirmed rows can still be added (fix the slug first if it looks wrong); test a slug on <a href="/admin/verify" style={{ color: GOLD }}>/verify</a> if unsure. Studios that already have a feed are never overwritten.
               </div>
             </>}
           </>}

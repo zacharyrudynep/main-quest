@@ -6,6 +6,7 @@ import Head from "next/head";
 import { useEffect, useMemo, useState } from "react";
 import { supabase } from "../../lib/supabase";
 import AdminNav from "../../lib/AdminNav";
+import { AtsVerifier, checkOne, boardUrl } from "../../lib/AtsVerify";
 
 const GOLD = "#c9a84c";
 const G = "linear-gradient(135deg,#c9a84c,#e8613a)";
@@ -17,6 +18,8 @@ const INTERN = [["unknown", "Unknown"], ["yes", "Offers internships"], ["no", "N
 const KNOWN_KEYS = new Set(["name", "url", "email", "contact", "tier", "emailApply", "emailSpecifics", "volunteer", "internship", "internshipLink", "internshipNote", "registerInterest", "registerInterestLink", "registerInterestSameAs"]);
 
 let _uid = 0;
+// Snapshot of a company's editable fields, to tell which cards have unsaved edits.
+const sig = (L) => JSON.stringify({ ...L, _id: undefined, _orig: undefined });
 const nextId = () => `c${++_uid}`;
 
 // ── tree → editable logical companies (one per unique name, first occurrence wins
@@ -134,6 +137,8 @@ export default function CompaniesAdmin() {
   const [openId, setOpenId] = useState(null);
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState(null); // {tone, text}
+  const [filter, setFilter] = useState("all");
+  const [removed, setRemoved] = useState(0);
 
   async function token() { const { data } = await supabase.auth.getSession(); return data && data.session && data.session.access_token; }
 
@@ -148,7 +153,8 @@ export default function CompaniesAdmin() {
         const j = await r.json();
         const { companies, order } = parse(j.companiesTree || {});
         const studios = j.studiosMap || {};
-        for (const L of companies) { const s = studios[L.name]; if (s) L.ats = { platform: s.platform || "", slug: s.slug || "" }; }
+        for (const L of companies) { const s = studios[L.name]; if (s) L.ats = { platform: s.platform || "", slug: s.slug || "" }; L._orig = sig(L); }
+        try { const q0 = new URLSearchParams(window.location.search).get("q"); if (q0) { setQ(q0); const hit = companies.find((c) => c.name.toLowerCase() === q0.toLowerCase()); if (hit) setOpenId(hit._id); } } catch (e) {}
         setCompanies(companies); setOrder(order); setOrigTree(j.companiesTree || {}); setOrigStudios(studios);
         setStatus("ready");
       } catch (e) { setStatus("error"); }
@@ -158,12 +164,32 @@ export default function CompaniesAdmin() {
   const countriesList = useMemo(() => (order ? order.countries.slice() : []), [order]);
   const regionsByCountry = useMemo(() => (order ? order.regions : {}), [order]);
 
+  const isDirty = (c) => !c._orig || sig(c) !== c._orig;
+  const dirtyCount = useMemo(() => companies.filter(isDirty).length + removed, [companies, removed]);
+  // Warn before leaving with unsaved edits.
+  useEffect(() => {
+    if (!dirtyCount) return;
+    const h = (e) => { e.preventDefault(); e.returnValue = ""; };
+    window.addEventListener("beforeunload", h);
+    return () => window.removeEventListener("beforeunload", h);
+  }, [dirtyCount]);
+  const FILTERS = useMemo(() => [
+    ["all", "All", () => true],
+    ["feed", "Has a feed", (c) => !!(c.ats.platform && c.ats.slug)],
+    ["nofeed", "No feed", (c) => !(c.ats.platform && c.ats.slug)],
+    ["noloc", "No location", (c) => c.locations.length === 0],
+    ["notier", "No tier", (c) => !c.tier],
+    ["edited", "Edited", isDirty],
+  ], []);
+  const counts = useMemo(() => Object.fromEntries(FILTERS.map(([k, , fn]) => [k, companies.filter(fn).length])), [companies, FILTERS]);
+
   const filtered = useMemo(() => {
     const s = q.trim().toLowerCase();
-    const list = s ? companies.filter((c) => c.name.toLowerCase().includes(s)) : companies.slice();
+    const fn = (FILTERS.find((f) => f[0] === filter) || FILTERS[0])[2];
+    const list = companies.filter((c) => fn(c) && (!s || c.name.toLowerCase().includes(s) || (c.ats.slug || "").toLowerCase().includes(s)));
     // Always show the list alphabetically (case-insensitive), one card per company.
     return list.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
-  }, [companies, q]);
+  }, [companies, q, filter, FILTERS]);
 
   const update = (id, patch) => setCompanies((cs) => cs.map((c) => (c._id === id ? { ...c, ...patch } : c)));
 
@@ -176,7 +202,7 @@ export default function CompaniesAdmin() {
 
   const removeCompany = (id) => {
     if (!confirm("Remove this company entirely? It will disappear from the board on the next deploy.")) return;
-    setCompanies((cs) => cs.filter((c) => c._id !== id));
+    setCompanies((cs) => { const gone = cs.find((c) => c._id === id); if (gone && gone._orig) setRemoved((n) => n + 1); return cs.filter((c) => c._id !== id); });
   };
 
   async function save() {
@@ -192,6 +218,7 @@ export default function CompaniesAdmin() {
       if (!r.ok) { setMsg({ tone: "err", text: j.error || "Save failed." }); setSaving(false); return; }
       const deployNote = j.deploy === "triggered" ? "A redeploy was triggered — changes go live in a few minutes." : j.deploy === "hook_failed" ? "Committed, but the deploy hook failed — deploy manually to go live." : "Committed. Deploy to make it live on the board.";
       setMsg({ tone: "ok", text: `Saved ✓  ${deployNote}` });
+      setCompanies((cs) => cs.map((c) => ({ ...c, _orig: sig(c) }))); setRemoved(0);
     } catch (e) { setMsg({ tone: "err", text: "Save failed — try again." }); }
     finally { setSaving(false); }
   }
@@ -203,10 +230,10 @@ export default function CompaniesAdmin() {
         <meta name="robots" content="noindex" />
       </Head>
       <div style={{ minHeight: "100vh", background: "radial-gradient(1100px 620px at 50% -12%, rgba(139,32,32,.14), transparent), #080608", color: "#f4edd8", fontFamily: "system-ui,-apple-system,Segoe UI,Roboto,sans-serif", padding: "28px 18px 120px" }}>
-        <div style={{ maxWidth: 920, margin: "0 auto" }}>
+        <div style={{ maxWidth: 1040, margin: "0 auto" }}>
           <AdminNav page="/admin/companies" />
           <div style={{ fontFamily: "'Cinzel',serif", fontSize: 18, fontWeight: 800, color: "#f0d080", marginBottom: 10 }}>Company Editor</div>
-          <div style={{ display: "flex", gap: 14, flexWrap: "wrap", marginBottom: 14, fontSize: 12.5 }}>{[["/verify","Verify a slug"],["/trends","Hiring Trends"]].map(([h,l]) => <a key={h} href={h} style={{ color: GOLD, textDecoration: "none" }}>{l} →</a>)}</div>
+          <div style={{ display: "flex", gap: 14, flexWrap: "wrap", marginBottom: 14, fontSize: 12.5 }}>{[["/trends","Hiring Trends"]].map(([h,l]) => <a key={h} href={h} style={{ color: GOLD, textDecoration: "none" }}>{l} →</a>)}</div>
 
           {status === "loading" && <Note>Loading company directory…</Note>}
           {status === "login" && <Note>Please sign in as the owner on the <a href="/" style={{ color: GOLD }}>board</a> first, then return here.</Note>}
@@ -215,15 +242,24 @@ export default function CompaniesAdmin() {
 
           {status === "ready" && (
             <>
-              <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", marginBottom: 14 }}>
-                <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search companies…" style={{ flex: 1, minWidth: 220, background: "rgba(201,168,76,.06)", border: "1px solid rgba(201,168,76,.25)", color: "#f4edd8", borderRadius: 10, padding: "11px 14px", fontSize: 14, outline: "none" }} />
-                <button onClick={addCompany} style={{ background: G, border: "none", color: "#0a0608", borderRadius: 10, padding: "11px 16px", fontSize: 13, fontWeight: 800, fontFamily: "'Cinzel',serif", cursor: "pointer", whiteSpace: "nowrap" }}>+ Add Company</button>
+              <div style={{ position: "sticky", top: 0, zIndex: 5, background: "linear-gradient(180deg,#0b0709 80%,rgba(11,7,9,0))", padding: "10px 0 14px", marginBottom: 4 }}>
+                <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", marginBottom: 10 }}>
+                  <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search by name or slug…" style={{ flex: 1, minWidth: 220, background: "rgba(201,168,76,.06)", border: "1px solid rgba(201,168,76,.25)", color: "#f4edd8", borderRadius: 10, padding: "11px 14px", fontSize: 14, outline: "none" }} />
+                  <button onClick={addCompany} style={{ background: G, border: "none", color: "#0a0608", borderRadius: 10, padding: "11px 16px", fontSize: 13, fontWeight: 800, fontFamily: "'Cinzel',serif", cursor: "pointer", whiteSpace: "nowrap" }}>+ Add Company</button>
+                </div>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                  {FILTERS.map(([k, label]) => (
+                    <button key={k} onClick={() => setFilter(k)} style={{ background: filter === k ? "linear-gradient(135deg,rgba(201,168,76,.28),rgba(232,97,58,.18))" : "rgba(201,168,76,.05)", border: `1px solid ${filter === k ? "rgba(201,168,76,.5)" : "rgba(201,168,76,.15)"}`, color: filter === k ? "#f0d080" : "rgba(244,237,216,.6)", borderRadius: 20, padding: "5px 12px", fontSize: 11.5, cursor: "pointer", fontWeight: 600 }}>
+                      {label} <span style={{ opacity: .6 }}>{(counts[k] || 0).toLocaleString()}</span>
+                    </button>
+                  ))}
+                  <span style={{ marginLeft: "auto", fontSize: 11.5, color: "rgba(244,237,216,.4)" }}>Showing {filtered.length.toLocaleString()}</span>
+                </div>
               </div>
-              <div style={{ fontSize: 11.5, color: "rgba(244,237,216,.4)", marginBottom: 14 }}>{filtered.length} of {companies.length} companies{q ? " match" : ""}. Changes save to your repo files and go live after a deploy.</div>
 
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 {filtered.map((c) => (
-                  <CompanyCard key={c._id} c={c} open={openId === c._id} onToggle={() => setOpenId(openId === c._id ? null : c._id)} onChange={(patch) => update(c._id, patch)} onRemove={() => removeCompany(c._id)} countriesList={countriesList} regionsByCountry={regionsByCountry} />
+                  <CompanyCard key={c._id} c={c} dirty={isDirty(c)} open={openId === c._id} onToggle={() => setOpenId(openId === c._id ? null : c._id)} onChange={(patch) => update(c._id, patch)} onRemove={() => removeCompany(c._id)} countriesList={countriesList} regionsByCountry={regionsByCountry} />
                 ))}
                 {filtered.length === 0 && <Note>No companies match “{q}”.</Note>}
               </div>
@@ -233,8 +269,9 @@ export default function CompaniesAdmin() {
 
         {status === "ready" && (
           <div style={{ position: "fixed", left: 0, right: 0, bottom: 0, background: "linear-gradient(0deg, #080608 60%, transparent)", padding: "18px", display: "flex", justifyContent: "center", gap: 14, alignItems: "center", flexWrap: "wrap" }}>
+            {dirtyCount > 0 && !msg && <span style={{ fontSize: 12.5, color: "#e8a070" }}>● Unsaved edits — they're lost if you leave without saving.</span>}
             {msg && <span style={{ fontSize: 12.5, color: msg.tone === "err" ? "#e8a070" : "#7ecfb3", maxWidth: 520, textAlign: "right" }}>{msg.text}</span>}
-            <button onClick={save} disabled={saving} style={{ background: G, border: "none", color: "#0a0608", borderRadius: 12, padding: "14px 34px", fontSize: 14, fontWeight: 800, fontFamily: "'Cinzel',serif", letterSpacing: .5, cursor: saving ? "default" : "pointer", boxShadow: "0 8px 28px rgba(201,168,76,.4)", opacity: saving ? .7 : 1 }}>{saving ? "Saving…" : "Save changes"}</button>
+            <button onClick={save} disabled={saving || !dirtyCount} style={{ background: G, border: "none", color: "#0a0608", borderRadius: 12, padding: "14px 34px", fontSize: 14, fontWeight: 800, fontFamily: "'Cinzel',serif", letterSpacing: .5, cursor: saving ? "default" : "pointer", boxShadow: "0 8px 28px rgba(201,168,76,.4)", opacity: saving ? .7 : 1 }}>{saving ? "Saving…" : dirtyCount ? `Save ${dirtyCount} change${dirtyCount === 1 ? "" : "s"}` : "No changes"}</button>
           </div>
         )}
       </div>
@@ -242,7 +279,7 @@ export default function CompaniesAdmin() {
   );
 }
 
-function CompanyCard({ c, open, onToggle, onChange, onRemove, countriesList, regionsByCountry }) {
+function CompanyCard({ c, dirty, open, onToggle, onChange, onRemove, countriesList, regionsByCountry }) {
   const [addLoc, setAddLoc] = useState(false);
   const [nc, setNc] = useState(""); const [nr, setNr] = useState("");
   const set = (patch) => onChange(patch);
@@ -261,10 +298,12 @@ function CompanyCard({ c, open, onToggle, onChange, onRemove, countriesList, reg
     <div style={{ border: "1px solid rgba(201,168,76,.2)", borderRadius: 12, background: "rgba(16,10,22,.5)", overflow: "hidden" }}>
       <div onClick={onToggle} style={{ display: "flex", alignItems: "center", gap: 10, padding: "13px 15px", cursor: "pointer" }}>
         <span style={{ color: GOLD, fontSize: 12, transform: open ? "rotate(90deg)" : "none", transition: "transform .15s" }}>▶</span>
-        <span style={{ fontFamily: "'Cinzel',serif", fontWeight: 700, fontSize: 14, color: "#f4edd8", flex: 1 }}>{c.name || "(unnamed)"}</span>
+        <span style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
+          <span style={{ fontFamily: "'Cinzel',serif", fontWeight: 700, fontSize: 14, color: "#f4edd8", display: "flex", alignItems: "center", gap: 7 }}>{c.name || "(unnamed)"}{dirty && <span title="Unsaved changes" style={{ width: 7, height: 7, borderRadius: "50%", background: "#e8a070", boxShadow: "0 0 6px #e8a070" }} />}</span>
+          <span style={{ fontSize: 11, color: "rgba(244,237,216,.4)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.locations.length ? c.locations.slice(0, 3).map((l) => l.region).join(" · ") + (c.locations.length > 3 ? ` +${c.locations.length - 3}` : "") : "no location"}</span>
+        </span>
         {c.tier && <Tag>{c.tier}</Tag>}
-        {c.ats.platform && <Tag muted>{c.ats.platform}</Tag>}
-        <span style={{ fontSize: 10.5, color: "rgba(244,237,216,.35)" }}>{c.locations.length} loc</span>
+        {c.ats.platform && c.ats.slug ? <Tag muted>{c.ats.platform} · {c.ats.slug.length > 18 ? c.ats.slug.slice(0, 18) + "…" : c.ats.slug}</Tag> : <Tag dim>no feed</Tag>}
       </div>
 
       {open && (
@@ -318,14 +357,7 @@ function CompanyCard({ c, open, onToggle, onChange, onRemove, countriesList, reg
           <Field label="Email specifics (what to include when emailing)"><textarea style={{ ...inp, minHeight: 54, resize: "vertical" }} value={c.emailSpecifics} onChange={(e) => set({ emailSpecifics: e.target.value })} placeholder="e.g. include portfolio link and role in subject" /></Field>
 
           {/* ATS */}
-          <div style={box}>
-            <Label>ATS / job feed</Label>
-            <Row>
-              <Field label="ATS platform"><select style={sel} value={c.ats.platform} onChange={(e) => setAts({ platform: e.target.value })}>{ATS_PLATFORMS.map((p) => <option key={p} value={p} style={opt}>{p || "— none —"}</option>)}</select></Field>
-              <Field label="Slug"><input style={inp} value={c.ats.slug} onChange={(e) => setAts({ slug: e.target.value })} placeholder="studioslug" /></Field>
-            </Row>
-            <div style={{ fontSize: 10.5, color: "rgba(244,237,216,.35)" }}>With both set, live jobs are pulled from this feed. Leave blank for a directory-only listing.</div>
-          </div>
+          <AtsBox c={c} setAts={setAts} />
 
           {/* Internship */}
           <div style={box}>
@@ -380,5 +412,36 @@ const pill = { background: "rgba(201,168,76,.1)", border: "1px solid rgba(201,16
 function Field({ label, children }) { return <div style={{ flex: 1, minWidth: 180 }}><div style={{ fontSize: 10.5, color: "rgba(201,168,76,.7)", textTransform: "uppercase", letterSpacing: .6, fontFamily: "'Cinzel',serif", marginBottom: 5 }}>{label}</div>{children}</div>; }
 function Row({ children }) { return <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>{children}</div>; }
 function Label({ children }) { return <div style={{ fontSize: 11, color: "rgba(201,168,76,.8)", textTransform: "uppercase", letterSpacing: .7, fontFamily: "'Cinzel',serif", fontWeight: 700 }}>{children}</div>; }
-function Tag({ children, muted }) { return <span style={{ fontSize: 9, fontFamily: "'Cinzel',serif", fontWeight: 700, letterSpacing: .4, padding: "2px 8px", borderRadius: 20, color: muted ? "#8fd0e8" : "#f0d080", background: muted ? "rgba(96,160,232,.12)" : "rgba(201,168,76,.14)", border: `1px solid ${muted ? "rgba(96,160,232,.3)" : "rgba(201,168,76,.4)"}` }}>{children}</span>; }
+function Tag({ children, muted, dim }) { return <span style={{ fontSize: 9, fontFamily: "'Cinzel',serif", fontWeight: 700, letterSpacing: .4, padding: "2px 8px", borderRadius: 20, whiteSpace: "nowrap", color: dim ? "rgba(244,237,216,.35)" : muted ? "#8fd0e8" : "#f0d080", background: dim ? "transparent" : muted ? "rgba(96,160,232,.12)" : "rgba(201,168,76,.14)", border: `1px solid ${dim ? "rgba(244,237,216,.12)" : muted ? "rgba(96,160,232,.3)" : "rgba(201,168,76,.4)"}` }}>{children}</span>; }
 function Note({ children }) { return <div style={{ color: "rgba(244,237,216,.6)", fontSize: 13.5, lineHeight: 1.6, padding: "18px 2px" }}>{children}</div>; }
+// Feed settings with a live test, plus the full slug checker to find the right platform.
+function AtsBox({ c, setAts }) {
+  const [test, setTest] = useState(null); // null | "…" | result
+  const [find, setFind] = useState(false);
+  const can = c.ats.platform && c.ats.slug.trim();
+  const runTest = async () => { setTest("…"); setTest(await checkOne(c.ats.platform, c.ats.slug.trim())); };
+  useEffect(() => { setTest(null); }, [c.ats.platform, c.ats.slug]);
+  const T = test && test !== "…" ? ({ found: ["#7ecfb3", `✓ ${test.count} live jobs`], empty: ["#f0d080", "◐ Board exists, 0 jobs right now"], blocked: ["#e8a070", "! Platform refused (rate-limited) — try again shortly"], none: ["#e07060", "✗ No board at this platform + slug"] })[test.state] : null;
+  const url = can ? boardUrl(c.ats.platform, c.ats.slug.trim()) : null;
+  return (
+    <div style={box}>
+      <Label>ATS / job feed</Label>
+      <Row>
+        <Field label="ATS platform"><select style={sel} value={c.ats.platform} onChange={(e) => setAts({ platform: e.target.value })}>{ATS_PLATFORMS.map((p) => <option key={p} value={p} style={opt}>{p || "— none —"}</option>)}</select></Field>
+        <Field label="Slug"><input style={inp} value={c.ats.slug} onChange={(e) => setAts({ slug: e.target.value })} placeholder="studioslug" /></Field>
+      </Row>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+        <button onClick={runTest} disabled={!can || test === "…"} style={{ ...pill, opacity: can ? 1 : .45 }}>{test === "…" ? "Testing…" : "Test feed"}</button>
+        <button onClick={() => setFind(!find)} style={pill}>{find ? "Hide checker" : "Find the right platform…"}</button>
+        {url && <a href={url} target="_blank" rel="noreferrer" style={{ fontSize: 11.5, color: GOLD, textDecoration: "none" }}>Open board ↗</a>}
+        {T && <span style={{ fontSize: 12, color: T[0] }}>{T[1]}</span>}
+      </div>
+      {find && (
+        <div style={{ border: "1px solid rgba(201,168,76,.18)", borderRadius: 10, padding: 12, background: "rgba(0,0,0,.2)" }}>
+          <AtsVerifier compact initialSlug={c.ats.slug || c.name.toLowerCase().replace(/[^a-z0-9]/g, "")} initialPlatform={c.ats.platform} studioName={c.name} onUse={(platform, slug) => { setAts({ platform, slug }); setFind(false); }} />
+        </div>
+      )}
+      <div style={{ fontSize: 10.5, color: "rgba(244,237,216,.35)" }}>With both set, live jobs are pulled from this feed. Leave blank for a directory-only listing.</div>
+    </div>
+  );
+}

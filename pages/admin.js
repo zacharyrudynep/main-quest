@@ -307,7 +307,7 @@ export default function Admin() {
                     <ToolCard href="/admin/companies" title="Company Editor" text="Add, edit and remove studios, offices, tiers and job feeds." />
                     <ToolCard href="/admin/feed-health" title="Feed Health" text={H ? `${healthIssues.length} open problem${healthIssues.length === 1 ? "" : "s"} · ${(H.feeds || []).length} feeds tracked` : "Which job feeds look broken right now."} accent={healthHigh > 0} />
                     <ToolCard href="/admin/ats-detect" title="ATS Detector" text="Scan careers pages to find each studio's job system and slug." />
-                    <ToolCard href="/verify" title="Verify a slug" text="Test any platform + slug live before adding it." />
+                    <ToolCard href="/admin/verify" title="Verify a slug" text="Test any platform + slug live before adding it." />
                     <ToolCard href="/trends" title="Hiring Trends" text="The public page of which studios are hiring the most." />
                   </div>
                   <Panel title="Job feed health" action={<a href="/admin/feed-health" style={linkSm}>Open Feed Health →</a>}><HealthSummary h={H} status={health.status} full /></Panel>

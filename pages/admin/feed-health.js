@@ -73,7 +73,7 @@ export default function FeedHealth() {
   const card = { background: "rgba(16,10,22,.6)", border: "1px solid rgba(201,168,76,.18)", borderRadius: 12, padding: 16 };
   const chip = (on) => ({ background: on ? "rgba(201,168,76,.16)" : "rgba(244,237,216,.04)", border: `1px solid ${on ? "rgba(201,168,76,.5)" : "rgba(244,237,216,.12)"}`, color: on ? "#f0d080" : TEXT, borderRadius: 20, padding: "5px 11px", fontSize: 12, fontWeight: 700, cursor: "pointer" });
   const small = { background: "rgba(201,168,76,.08)", border: "1px solid rgba(201,168,76,.3)", color: GOLD, borderRadius: 8, padding: "4px 9px", fontSize: 11.5, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap" };
-  const verifyHref = (f) => `/verify?platform=${encodeURIComponent(f.platform || "")}&slug=${encodeURIComponent(f.slug || "")}`;
+  const verifyHref = (f) => `/admin/verify?platform=${encodeURIComponent(f.platform || "")}&slug=${encodeURIComponent(f.slug || "")}`;
 
   return (
     <>
@@ -82,7 +82,7 @@ export default function FeedHealth() {
         <div style={{ maxWidth: 1080, margin: "0 auto", display: "flex", flexDirection: "column", gap: 14 }}>
           <AdminNav page="/admin/feed-health" />
           <div style={{ fontFamily: "'Cinzel',serif", fontSize: 18, fontWeight: 800, color: "#f0d080", marginBottom: 10 }}>Feed Health</div>
-          <div style={{ display: "flex", gap: 14, flexWrap: "wrap", marginBottom: 14, fontSize: 12.5 }}>{[["/verify","Verify a slug"],["/trends","Hiring Trends"]].map(([h,l]) => <a key={h} href={h} style={{ color: GOLD, textDecoration: "none" }}>{l} →</a>)}</div>
+          <div style={{ display: "flex", gap: 14, flexWrap: "wrap", marginBottom: 14, fontSize: 12.5 }}>{[["/trends","Hiring Trends"]].map(([h,l]) => <a key={h} href={h} style={{ color: GOLD, textDecoration: "none" }}>{l} →</a>)}</div>
 
           {phase === "loading" && <div style={card}>Loading…</div>}
           {phase === "denied" && <div style={card}>Sign in as the owner on the <a href="/" style={{ color: GOLD }}>board</a> (or via <a href="/break-glass" style={{ color: GOLD }}>break-glass</a>), then reload.</div>}
