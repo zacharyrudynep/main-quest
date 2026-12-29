@@ -44,7 +44,12 @@ async function check(f) {
       const statuses = [...new Set(atts.map((a) => a.status || (a.error ? "network" : "")).filter(Boolean))].join("/");
       const n = (j.jobs && j.jobs.length) || 0;
       if (n > 0) return { status: "ok", count: n, ms, detail: j.partial ? `partial: ${n} of ${j.total}` : "" };
-      if (j.upstreamUnavailable) return { status: "blocked", count: 0, ms, detail: `site refused or failed (${statuses || "no response"})` };
+      if (j.upstreamUnavailable) {
+        // One quiet retry a little later before calling it rate-limited.
+        if (!f._retried) { f._retried = true; await new Promise((r) => setTimeout(r, 8000)); return check(f); }
+        const viaW = atts.some((a) => a.via === "cloudflare-worker" || a.retriedVia);
+        return { status: "blocked", count: 0, ms, detail: `site refused or failed (${statuses || "no response"})${viaW ? " — also via the Worker" : ""}` };
+      }
       if (j.movedTo) return { status: "moved", count: 0, ms, detail: `redirects to ${j.movedTo}` };
       if (j.slugValid) return { status: "empty", count: 0, ms, detail: "board exists, 0 openings" };
       const note = atts.find((a) => a.note);
@@ -63,16 +68,17 @@ function start() {
   const me = (RUN = { stop: false });
   (async () => {
     let i = 0, last = 0;
-    // Different platforms in parallel, but never more than 2 at once on the same platform (rate limits).
+    // Different platforms in parallel, but one feed at a time per platform with a short pause (rate limits).
     const busy = {};
     const worker = async () => {
       while (!me.stop) {
         let k = -1;
-        for (let x = i; x < list.length; x++) if (!list[x].taken && (busy[list[x].platform] || 0) < 2) { k = x; break; }
+        for (let x = i; x < list.length; x++) if (!list[x].taken && (busy[list[x].platform] || 0) < 1) { k = x; break; }
         if (k < 0) { if (list.slice(i).every((f) => f.taken)) return; await new Promise((r) => setTimeout(r, 300)); continue; }
         const f = list[k]; f.taken = true; while (i < list.length && list[i].taken) i++;
         busy[f.platform] = (busy[f.platform] || 0) + 1;
         const res = await check(f);
+        await new Promise((r) => setTimeout(r, 700)); // breathing room before the next feed on this platform
         busy[f.platform]--;
         state.results.push({ key: f.key, platform: f.platform, slug: f.slug, studios: f.studios, ...res, at: Date.now() });
         state.updatedAt = Date.now();

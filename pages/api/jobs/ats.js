@@ -34,7 +34,9 @@ export default async function handler(req, res) {
   // require EVERY attempt to fail that way, but Workable's first URL always answers 401, so a
   // throttled Workable board looked like a dead slug — Sperasoft/Nexus/Smoking Gun flapping
   // to 0 jobs and dropping off the board.)
-  const upstreamFailed = (atts) => atts.some(a => a.error || a.status === 429 || (a.status >= 500 && a.status < 600));
+  // Guessed fallback hosts (career.{slug}.com, EU data centres…) that simply don't exist
+  // (DNS "not found") say nothing about the site being down — ignore those.
+  const upstreamFailed = (atts) => atts.some(a => !a.optional && ((a.error && !a.dns) || a.status === 429 || (a.status >= 500 && a.status < 600)));
   const UPSTREAM_UNAVAILABLE = (extra) => {
     res.setHeader('Cache-Control', 'no-store');
     // 200 + flag, not a 5xx: Cloudflare swaps origin 502 bodies for its own error page,
@@ -283,16 +285,52 @@ export default async function handler(req, res) {
     } catch (e) {}
   }
 
+  // Rate limits: a 429 / 403 / 503 from our server's IP is retried once after a pause, then
+  // (when the Cloudflare Worker is set up) once more through the Worker, which leaves from
+  // Cloudflare's network instead of our data-centre IP. Platforms listed in PROXY_PLATFORMS
+  // always go through the Worker.
+  const proxyUrl = process.env.WORKDAY_PROXY_URL || '';
+  const proxyAlways = !!proxyUrl && req.query.via !== 'direct' && (req.query.via === 'proxy' ||
+    String(process.env.PROXY_PLATFORMS || '').split(',').map(x => x.trim()).includes(platform));
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  const viaWorker = async (url, opts) => {
+    const r = await fetch(proxyUrl, { method: 'POST', signal: AbortSignal.timeout(25000),
+      headers: { 'Content-Type': 'application/json', 'x-mq-key': process.env.WORKDAY_PROXY_KEY || '' },
+      body: JSON.stringify({ url, method: 'GET' }) });
+    // The Worker reports where the request ended up, so "moved/closed" redirects still show.
+    const fin = r.headers.get('x-final-url');
+    return { r, finalUrl: fin || url, redirected: !!fin && fin !== url, worker: true };
+  };
+  const smartFetch = async (url, opts) => {
+    const canRelay = !!proxyUrl && (opts.method || 'GET') === 'GET' && req.query.via !== 'direct';
+    if (proxyAlways && canRelay) { const w = await viaWorker(url, opts); if (w.r.status !== 403 || w.r.headers.get('x-final-url')) return w; }
+    let r = await fetch(url, opts);
+    if (r.status === 429 || r.status === 503) {
+      const ra = Number(r.headers.get('retry-after'));
+      try { await r.body?.cancel(); } catch (e) {}
+      await sleep(Number.isFinite(ra) && ra > 0 ? Math.min(ra, 8) * 1000 : 2500);
+      r = await fetch(url, { ...opts, signal: AbortSignal.timeout(20000) });
+    }
+    if ((r.status === 429 || r.status === 403 || r.status === 503) && canRelay) {
+      try { await r.body?.cancel(); } catch (e) {}
+      attempts.push({ url, status: r.status, retriedVia: 'cloudflare-worker' });
+      const w = await viaWorker(url, opts);
+      if (w.r.ok || w.r.headers.get('x-final-url')) return w;
+    }
+    return { r, finalUrl: r.url, redirected: r.redirected, worker: false };
+  };
+
   for (const v of variants) {
     try {
       const opts = { method: v.method || 'GET', headers: { ...headers }, signal: AbortSignal.timeout(20000) };
       if (v.body) { opts.body = JSON.stringify(v.body); opts.headers['Content-Type'] = 'application/json'; }
-      const r = await fetch(v.url, opts);
+      const sf = await smartFetch(v.url, opts);
+      const r = sf.r;
       const status = r.status;
       // Sent somewhere else entirely (a "not found" page, the vendor's homepage): the account
       // is gone or moved. That's a dead slug, not an empty board — even though the final page is 200.
-      if (r.redirected && !v.allowRedirect && (hostOf(r.url) !== hostOf(v.url) || /notfound|not-found|invalid|job-seekers|404/i.test(r.url))) {
-        attempts.push({ url: v.url, status, redirectedTo: r.url, dead: true });
+      if (sf.redirected && !v.allowRedirect && (hostOf(sf.finalUrl) !== hostOf(v.url) || /notfound|not-found|invalid|job-seekers|404/i.test(sf.finalUrl))) {
+        attempts.push({ url: v.url, status, redirectedTo: sf.finalUrl, dead: true });
         try { await r.body?.cancel(); } catch (e) {}
         continue;
       }
@@ -322,7 +360,7 @@ export default async function handler(req, res) {
           const nu = v.nextUrl(nextRaw, jobs.length, page);
           if (!nu) break;
           try {
-            const r2 = await fetch(nu, { ...opts, signal: AbortSignal.timeout(20000) });
+            const r2 = (await smartFetch(nu, { ...opts, signal: AbortSignal.timeout(20000) })).r;
             if (!r2.ok) break;
             const t2 = await r2.text();
             try { nextRaw = JSON.parse(t2); } catch { nextRaw = { __html: t2 }; }
@@ -333,13 +371,15 @@ export default async function handler(req, res) {
           page++;
         }
       }
-      attempts.push({ url: v.url, status, found: jobs.length, validShape: isValidShape, ...(wrongType ? { note: 'got a web page, not job data' } : {}) });
+      attempts.push({ url: v.url, status, found: jobs.length, validShape: isValidShape, ...(sf.worker ? { via: 'cloudflare-worker' } : {}), ...(v.optional ? { optional: true } : {}), ...(wrongType ? { note: 'got a web page, not job data' } : {}) });
       if (jobs.length > 0) {
         CACHE_HIT();
         return res.status(200).json({ jobs, count: jobs.length, platform, slug, used: v.url, slugValid: true, ...(debug ? { attempts } : {}) });
       }
     } catch (err) {
-      attempts.push({ url: v.url, error: err.message.slice(0, 80) });
+      const code = (err && err.cause && err.cause.code) || '';
+      attempts.push({ url: v.url, error: String(err.message || err).slice(0, 80) + (code ? ` (${code})` : ''),
+        ...(/ENOTFOUND|EAI_AGAIN|ERR_TLS_CERT_ALTNAME|CERT_/.test(code) ? { dns: true } : {}), ...(v.optional ? { optional: true } : {}) });
     }
   }
 
@@ -367,13 +407,13 @@ function buildVariants(platform, slug) {
         { url: `https://boards-api.greenhouse.io/v1/boards/${slug}/jobs?content=true`, pick: d => d.jobs || [] },
         { url: `https://boards-api.greenhouse.io/v1/boards/${slug}/jobs`, pick: d => d.jobs || [] },
         // Boards hosted in Greenhouse's EU data centre (job-boards.eu.greenhouse.io) only answer here.
-        { url: `https://boards-api.eu.greenhouse.io/v1/boards/${slug}/jobs?content=true`, pick: d => d.jobs || [] },
+        { url: `https://boards-api.eu.greenhouse.io/v1/boards/${slug}/jobs?content=true`, optional: true, pick: d => d.jobs || [] },
       ];
     case 'lever':
       return [
         { url: `https://api.lever.co/v0/postings/${slug}?mode=json`, pick: d => Array.isArray(d) ? d : null },
         // EU-hosted Lever accounts (jobs.eu.lever.co) 404 on the US API.
-        { url: `https://api.eu.lever.co/v0/postings/${slug}?mode=json`, pick: d => Array.isArray(d) ? d : null },
+        { url: `https://api.eu.lever.co/v0/postings/${slug}?mode=json`, optional: true, pick: d => Array.isArray(d) ? d : null },
       ];
     case 'ashby':
       return [
@@ -397,7 +437,7 @@ function buildVariants(platform, slug) {
         // Public widget API (www.workable.com/api/accounts/… now just redirects here).
         // The old {slug}.workable.com/spi/v3 endpoint needs an API key — it always answered 401.
         { url: `https://apply.workable.com/api/v1/widget/accounts/${slug}?details=true`, pick: d => (d && Array.isArray(d.jobs)) ? d.jobs : null },
-        { url: `https://www.workable.com/api/accounts/${slug}?details=true`, allowRedirect: true, pick: d => (d && Array.isArray(d.jobs)) ? d.jobs : null },
+        { url: `https://www.workable.com/api/accounts/${slug}?details=true`, allowRedirect: true, optional: true, pick: d => (d && Array.isArray(d.jobs)) ? d.jobs : null },
       ];
     case 'smartrecruiters':
       return [
@@ -458,7 +498,7 @@ function buildVariants(platform, slug) {
       // Personio exposes a public XML feed per company. Some accounts are .de, some .com.
       return [
         { url: `https://${slug}.jobs.personio.de/xml?language=en`, html: true, pick: d => extractPersonio(d) },
-        { url: `https://${slug}.jobs.personio.com/xml?language=en`, html: true, pick: d => extractPersonio(d) },
+        { url: `https://${slug}.jobs.personio.com/xml?language=en`, html: true, optional: true, pick: d => extractPersonio(d) },
       ];
     case 'rippling':
       // Unauthenticated Rippling career-board feed. Returns { items, totalItems,
@@ -516,8 +556,8 @@ function buildVariants(platform, slug) {
       return [
         ...(String(slug).includes('.') ? [{ url: `https://${String(slug).replace(/^https?:\/\//, '').replace(/\/+$/, '')}/jobs.rss`, html: true, pick: d => extractTeamtailorRss(d) }] : []),
         { url: `https://${slug}.teamtailor.com/jobs.rss`, html: true, pick: d => extractTeamtailorRss(d) },
-        { url: `https://career.${slug}.com/jobs.rss`, html: true, pick: d => extractTeamtailorRss(d) },
-        { url: `https://careers.${slug}.com/jobs.rss`, html: true, pick: d => extractTeamtailorRss(d) },
+        { url: `https://career.${slug}.com/jobs.rss`, html: true, optional: true, pick: d => extractTeamtailorRss(d) },
+        { url: `https://careers.${slug}.com/jobs.rss`, html: true, optional: true, pick: d => extractTeamtailorRss(d) },
       ];
     default:
       return null;
