@@ -3,6 +3,7 @@ import { getClientIp } from "../../../lib/clientIp";
 import { logUserIp } from "../../../lib/bans";
 import { sendWelcomeEmail } from "../../../lib/resend";
 import crypto from "crypto";
+import { storeVerification } from "../../../lib/emailVerification";
 
 const SITE = process.env.NEXT_PUBLIC_SITE_URL || "https://mainquestjobs.com";
 
@@ -75,11 +76,10 @@ export default async function handler(req, res) {
     try {
       const token = crypto.randomUUID();
       const code = String(crypto.randomInt(0, 1000000)).padStart(6, "0");
-      await supabaseAdmin.from("email_verifications").insert({
-        token, code, user_id: uid, email,
-        expires_at: new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
-      });
-      await sendWelcomeEmail(email, name, `${SITE}/api/auth/verify-email?token=${token}`, code);
+      const st = await storeVerification(supabaseAdmin, { token, code, userId: uid, email });
+      // Only email a code that was actually saved (otherwise it can never be accepted);
+      // without it the welcome email still goes out and they can use "Resend" on the verify page.
+      await sendWelcomeEmail(email, name, st.ok ? `${SITE}/api/auth/verify-email?token=${token}` : `${SITE}/verify-email`, st.ok ? code : null);
     } catch (e) {}
 
     // ── Log signup IP + bump lifetime counter (best-effort) ──

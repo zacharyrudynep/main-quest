@@ -340,7 +340,7 @@ export default function Personalize() {
                   ); })}
                 </div>
                 {heard === "other" && <input style={{ ...inp, maxWidth: 400, margin: "18px auto 0", display: "block", textAlign: "center" }} value={heardOther} onChange={e => setHeardOther(e.target.value)} placeholder="Where did you hear about us?" />}
-                <Nav left={navBtn("‹ Back", () => setView("tier"))} right={navBtn("Next →", () => setView("roles"), true, !heard || (heard === "other" && !heardOther.trim()))} />
+                <Nav left={navBtn("‹ Back", () => setView("tier"))} right={navBtn(heard ? "Next →" : "Skip →", () => setView("roles"), true, heard === "other" && !heardOther.trim())} />
               </>
             )}
 

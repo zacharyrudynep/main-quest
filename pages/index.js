@@ -1914,7 +1914,7 @@ function Auth({onLogin,onGuest,outage}) {
       {/* Features */}
       <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:24}}>
         {[
-          [<I.Globe s={17} c="#f0d080"/>,"Job Hub","800+ studios across the world with thousands of jobs filtered by state, role, and experience.",false,"job-board"],
+          [<I.Globe s={17} c="#f0d080"/>,"Job Hub",`${MQ_STUDIOS_LABEL} studios across the world with ${MQ_ROLES_LABEL} open roles, filtered by state, role, and experience.`,false,"job-board"],
           [<I.Target s={17} c="#f0d080"/>,"Match Score Breakdown","A full breakdown of why each posting fits — skills, experience, role, and keywords, not just a number.","plus","job-match-score-breakdown"],
           [<I.Bell s={17} c="#f0d080"/>,"Live Company Alerts","Turn on notifications for the studios you care about most.",false,"company-alerts"],
           [<I.Lightning s={17} c="#f0d080"/>,"Resume Tailoring","Rewrite your resume to fit any posting with AI - surgical edits, matched keywords, and a fit score.","premium","ai-resume-tailor"],
@@ -1936,7 +1936,7 @@ function Auth({onLogin,onGuest,outage}) {
       
       {/* Stats */}
       <div style={{display:"flex",alignItems:"center",gap:0,background:"rgba(201,168,76,.04)",border:"1px solid rgba(201,168,76,.12)",borderRadius:12,overflow:"hidden"}}>
-        {[["800+","Studios"],["Live","Job Feeds"],[String([...new Set([...Object.keys(COMPANIES_DATA),...Object.keys(COUNTRY_CONTINENT)])].filter(c=>c!=="Remote").length),"Countries"],["1000s of","Open Roles"]].map(([n,l],i)=>(
+        {[[MQ_STUDIOS_LABEL,"Studios"],["Live","Job Feeds"],[String([...new Set([...Object.keys(COMPANIES_DATA),...Object.keys(COUNTRY_CONTINENT)])].filter(c=>c!=="Remote").length),"Countries"],[MQ_ROLES_LABEL,"Open Roles"]].map(([n,l],i)=>(
           <div key={l} style={{flex:1,padding:"12px 0",textAlign:"center",borderRight:i<3?"1px solid rgba(201,168,76,.12)":"none"}}>
             <div style={{fontFamily:"'Cinzel',serif",fontSize:20,fontWeight:700,background:G,WebkitBackgroundClip:"text",WebkitTextFillColor:"transparent"}}>{n}</div>
             <div style={{fontSize:9,color:"rgba(244,237,216,.35)",textTransform:"uppercase",letterSpacing:1,fontFamily:"'Cinzel',serif"}}>{l}</div>
@@ -2716,6 +2716,45 @@ function LinkField({fieldKey,label,icon,placeholder,value,onChange}) {
   </div>;
 }
 
+// A user-added website (label + URL): type both, then Verify (or press Enter) — it's checked
+// and shown as a verified link like the preset sites. ✕ edits it again; the bin removes it.
+function CustomLinkField({link,onSave,onRemove}){
+  const [editing,setEditing]=useState(!(link.label&&link.url));
+  const [label,setLabel]=useState(link.label||"");
+  const [url,setUrl]=useState(link.url||"");
+  const [error,setError]=useState("");
+  const verify=()=>{
+    const l=label.trim(); let u=url.trim();
+    if(!l){ setError("Give this link a name (e.g. Twitch, itch.io)."); return; }
+    if(u&&!/^https?:\/\//i.test(u)) u="https://"+u;
+    if(!/^https?:\/\/[^\s/.]+(\.[^\s/.]+)+(\/\S*)?$/i.test(u)){ setError("Enter a valid website URL (https://...)"); return; }
+    setError(""); setUrl(u); onSave({label:l,url:u}); setEditing(false);
+  };
+  const inp={background:"rgba(201,168,76,.06)",border:`1px solid ${error?"#c0532a":"rgba(201,168,76,.18)"}`,color:"#f4edd8",colorScheme:"dark",borderRadius:8,padding:"10px 12px",fontSize:12,fontFamily:"inherit",width:"100%",boxSizing:"border-box",outline:"none"};
+  const lbl={fontSize:10,color:"rgba(201,168,76,.7)",textTransform:"uppercase",letterSpacing:.8,fontFamily:"'Cinzel',serif",marginBottom:6,display:"block"};
+  if(!editing&&link.url){
+    return <div style={{marginBottom:12}}>
+      <div style={{display:"flex",alignItems:"center",gap:10,background:"rgba(126,207,179,.06)",border:"1px solid rgba(126,207,179,.3)",borderRadius:8,padding:"10px 12px"}}>
+        <span style={{color:"#7ecfb3",display:"flex"}}><I.Globe s={12} c="currentColor"/></span>
+        <span style={{fontSize:12,color:"#f4edd8",fontWeight:600,whiteSpace:"nowrap"}}>{link.label}</span>
+        <a href={link.url} target="_blank" rel="noreferrer" style={{fontSize:11,color:"rgba(244,237,216,.45)",textDecoration:"none",flex:1,minWidth:0,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{link.url.replace(/^https?:\/\/(www\.)?/,"")}</a>
+        <span title="Verified" style={{color:"#7ecfb3",display:"flex",flexShrink:0}}><I.Check s={14} c="#7ecfb3"/></span>
+        <button onClick={()=>setEditing(true)} title="Edit link" style={{background:"rgba(192,50,26,.1)",border:"1px solid rgba(192,50,26,.3)",color:"#e07060",cursor:"pointer",borderRadius:6,width:24,height:24,display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0,fontSize:12,lineHeight:1}}>✕</button>
+      </div>
+    </div>;
+  }
+  const onKey=e=>{ if(e.key==="Enter"){ e.preventDefault(); verify(); } };
+  return <div style={{marginBottom:14,padding:12,background:"rgba(201,168,76,.03)",border:"1px solid rgba(201,168,76,.12)",borderRadius:10}}>
+    <div style={{display:"flex",gap:8,alignItems:"flex-end",flexWrap:"wrap"}}>
+      <div style={{flex:"1 1 110px",minWidth:0}}><label style={lbl}>Label</label><input value={label} onChange={e=>{setLabel(e.target.value);if(error)setError("");}} onKeyDown={onKey} placeholder="e.g. Twitch" style={inp}/></div>
+      <div style={{flex:"2 1 190px",minWidth:0}}><label style={lbl}>URL</label><input value={url} onChange={e=>{setUrl(e.target.value);if(error)setError("");}} onKeyDown={onKey} placeholder="https://..." style={inp}/></div>
+      <button onClick={verify} style={{background:"rgba(201,168,76,.15)",border:"1px solid rgba(201,168,76,.4)",color:"#f0d080",cursor:"pointer",borderRadius:8,height:38,padding:"0 14px",fontSize:11,fontWeight:700,fontFamily:"'Cinzel',serif",flexShrink:0}}>Verify</button>
+      <button onClick={onRemove} title="Remove this link" style={{flexShrink:0,background:"rgba(232,97,58,.1)",border:"1px solid rgba(232,97,58,.3)",color:"#e8a070",cursor:"pointer",borderRadius:8,width:38,height:38,fontSize:17,lineHeight:1}}>×</button>
+    </div>
+    {error&&<div style={{fontSize:10.5,color:"#e07060",marginTop:6}}>{error}</div>}
+  </div>;
+}
+
 // ── ACCOUNT PANEL ─────────────────────────────────────────────────────────────
 // Slide-over panel shown when a guest clicks the account avatar.
 function GuestPanel({onClose,onSignIn}) {
@@ -3001,6 +3040,23 @@ function StudentTrialSection({ user, premium }) {
   );
 }
 
+// Dims the account panel and plays a gold swirl that closes into a circle, then a checkmark
+// and "Saved". Mounted for ~1.9s by AccountPanel after a successful save.
+function SaveFxOverlay(){
+  return <div aria-live="polite" style={{position:"absolute",inset:0,zIndex:20,display:"flex",alignItems:"center",justifyContent:"center",background:"rgba(6,4,10,.66)",backdropFilter:"blur(2px)",animation:"mqsvFade 1.9s ease forwards"}}>
+    <style>{`@keyframes mqsvFade{0%{opacity:0}10%{opacity:1}82%{opacity:1}100%{opacity:0}}@keyframes mqsvPop{0%{transform:scale(.82);opacity:0}100%{transform:scale(1);opacity:1}}@keyframes mqsvSwirl{0%{transform:rotate(-90deg);stroke-dashoffset:200}55%{transform:rotate(420deg);stroke-dashoffset:130}100%{transform:rotate(630deg);stroke-dashoffset:0}}@keyframes mqsvDraw{to{stroke-dashoffset:0}}@keyframes mqsvText{0%{opacity:0;transform:translateY(4px)}100%{opacity:1;transform:none}}`}</style>
+    <div style={{display:"flex",flexDirection:"column",alignItems:"center",gap:12,animation:"mqsvPop .28s cubic-bezier(.2,.9,.3,1.2) both"}}>
+      <svg width="88" height="88" viewBox="0 0 88 88" aria-hidden="true">
+        <defs><linearGradient id="mqsvG" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="#f0d080"/><stop offset="1" stopColor="#e8613a"/></linearGradient></defs>
+        <circle cx="44" cy="44" r="35" fill="rgba(201,168,76,.06)" stroke="rgba(201,168,76,.16)" strokeWidth="4"/>
+        <circle cx="44" cy="44" r="35" fill="none" stroke="url(#mqsvG)" strokeWidth="4.5" strokeLinecap="round" strokeDasharray="220" strokeDashoffset="200" style={{transformOrigin:"44px 44px",transformBox:"view-box",animation:"mqsvSwirl .8s cubic-bezier(.55,.1,.35,1) forwards",filter:"drop-shadow(0 0 6px rgba(240,208,128,.45))"}}/>
+        <path d="M28 45 L39.5 56.5 L61 33" fill="none" stroke="#f0d080" strokeWidth="5.5" strokeLinecap="round" strokeLinejoin="round" strokeDasharray="52" strokeDashoffset="52" style={{animation:"mqsvDraw .34s ease-out .78s forwards"}}/>
+      </svg>
+      <div style={{fontFamily:"'Cinzel',serif",fontSize:16,fontWeight:700,letterSpacing:1.5,color:"#f0d080",textTransform:"uppercase",opacity:0,animation:"mqsvText .3s ease-out .85s forwards"}}>Saved</div>
+    </div>
+  </div>;
+}
+
 function AccountPanel({user,onClose,onUpdate,onLogout,onUpgrade,onPatch,initialTab}) {
   const compact = useIsMobile(1000);
   useEffect(()=>{ if(typeof document==="undefined")return; const b=document.body.style.overflow,h=document.documentElement.style.overflow; document.body.style.overflow="hidden"; document.documentElement.style.overflow="hidden"; return ()=>{ document.body.style.overflow=b; document.documentElement.style.overflow=h; }; },[]);
@@ -3008,6 +3064,8 @@ function AccountPanel({user,onClose,onUpdate,onLogout,onUpgrade,onPatch,initialT
   const [tab,setTab]=useState(initialTab||"profile");
   const [p,setP]=useState({name:user.name||"",bio:user.profile?.bio||"",location:user.profile?.location||"",country:user.profile?.country||"",linkedin:user.profile?.linkedin||"",portfolio:user.profile?.portfolio||"",github:user.profile?.github||"",role:user.profile?.role||"",experience:user.profile?.experience||user.profile?.yearsExp||"",openTo:user.profile?.openTo||[],skills:user.profile?.skills||"",education:user.profile?.education||"",workHistory:user.profile?.workHistory||"",workBlocks:user.profile?.workBlocks||(user.profile?.workHistory?[{id:"legacy",company:"",role:"",project:"",timeframe:"",description:user.profile.workHistory,achievements:""}]:[]),achievements:user.profile?.achievements||"",targetSalary:user.profile?.targetSalary||"",resumeText:user.profile?.resumeText||"",emailAddress:user.profile?.emailAddress||"",emailProvider:user.profile?.emailProvider||"gmail",emailTemplate:user.profile?.emailTemplate||"",emailTemplateMap:user.profile?.emailTemplateMap||[],autoAttachResume:user.profile?.autoAttachResume||false,resumeFileName:user.profile?.resumeFileName||"",artstation:user.profile?.artstation||"",behance:user.profile?.behance||"",otherWebsite:user.profile?.otherWebsite||"",notifyCompanies:user.profile?.notifyCompanies||[],alertAll:user.profile?.alertAll||false,notifications:user.profile?.notifications!==false,emailAlerts:user.profile?.emailAlerts||false,jobAlerts:user.profile?.jobAlerts||{roles:[],seniority:[],companies:"",locations:"",matchAll:false,emailEnabled:true},customLinks:user.profile?.customLinks||[]});
   const [saved,setSaved]=useState(false);
+  const [saveFx,setSaveFx]=useState(0); // timestamp of the last successful save → plays the "Saved" overlay
+  useEffect(()=>{ if(!saveFx) return; const t=setTimeout(()=>setSaveFx(0),1900); return ()=>clearTimeout(t); },[saveFx]);
   const [pwOpen,setPwOpen]=useState(false),[pwOld,setPwOld]=useState(""),[pwNew,setPwNew]=useState(""),[pwNew2,setPwNew2]=useState(""),[pwMsg,setPwMsg]=useState(""),[pwBusy,setPwBusy]=useState(false);
   const pwInp={background:"rgba(201,168,76,.06)",border:"1px solid rgba(201,168,76,.18)",color:"#f4edd8",colorScheme:"dark",borderRadius:8,padding:"10px 12px",fontSize:13,outline:"none",width:"100%",boxSizing:"border-box"};
   const changePassword=async()=>{
@@ -3043,6 +3101,7 @@ function AccountPanel({user,onClose,onUpdate,onLogout,onUpgrade,onPatch,initialT
     }
     setSaveErr("");
     setSaved(true);
+    setSaveFx(Date.now());
   };
   // Any edit to the profile flips the button back to "Save Changes"; reopening resets it too (fresh mount).
   const didMountSave=useRef(false);
@@ -3110,7 +3169,8 @@ function AccountPanel({user,onClose,onUpdate,onLogout,onUpgrade,onPatch,initialT
   const tabs=[["profile","Profile",<I.Person s={14} c="currentColor"/>],["resume","Resume",<I.Scroll s={14} c="currentColor"/>],["links","Links",<I.Link s={14} c="currentColor"/>],["template","Email Template",<I.Send s={14} c="currentColor"/>],["account","Account",<I.Lock s={14} c="currentColor"/>]];
 
   return <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,.7)",backdropFilter:"blur(8px)",zIndex:200,display:"flex",justifyContent:"flex-end",alignItems:"stretch",flexDirection:"row"}} onClick={e=>{if(e.target===e.currentTarget)onClose();}}>
-    <div style={{width:"100%",maxWidth:compact?"100%":460,height:"100vh",background:"rgba(10,7,14,.97)",borderLeft:"1px solid rgba(201,168,76,.18)",display:"flex",flexDirection:"column",overflow:"hidden"}}>
+    <div style={{width:"100%",maxWidth:compact?"100%":460,height:"100vh",background:"rgba(10,7,14,.97)",borderLeft:"1px solid rgba(201,168,76,.18)",display:"flex",flexDirection:"column",overflow:"hidden",position:"relative"}}>
+      {saveFx>0&&<SaveFxOverlay key={saveFx}/>}
       {/* Header */}
       <div style={{display:"flex",alignItems:"center",gap:12,padding:"18px 18px 14px",borderBottom:"1px solid rgba(201,168,76,.1)",flexShrink:0}}>
         <div style={{width:42,height:42,borderRadius:"50%",background:G,display:"flex",alignItems:"center",justifyContent:"center",fontSize:14,fontWeight:800,color:"#0a0608",fontFamily:"'Cinzel',serif",flexShrink:0}}>{initials}</div>
@@ -3138,20 +3198,7 @@ function AccountPanel({user,onClose,onUpdate,onLogout,onUpgrade,onPatch,initialT
           {[["linkedin","LinkedIn",<I.Globe s={12} c="currentColor"/>,"https://linkedin.com/in/yourname"],["portfolio","Portfolio",<I.Globe s={12} c="currentColor"/>,"https://yourportfolio.com"],["github","GitHub",<I.Link s={12} c="currentColor"/>,"https://github.com/yourhandle"],["artstation","ArtStation",<I.Globe s={12} c="currentColor"/>,"https://artstation.com/yourname"],["behance","Behance",<I.Globe s={12} c="currentColor"/>,"https://behance.net/yourname"]].map(([k,label,icon,ph])=>
             <LinkField key={k} fieldKey={k} label={label} icon={icon} placeholder={ph} value={p[k]||""} onChange={v=>upd(k,v)}/>)}
           {/* Custom websites — add as many as you like for sites not listed above. */}
-          {(p.customLinks||[]).map((cl)=>
-            <div key={cl.id} style={{marginBottom:14,padding:12,background:"rgba(201,168,76,.03)",border:"1px solid rgba(201,168,76,.12)",borderRadius:10}}>
-              <div style={{display:"flex",gap:8,alignItems:"flex-end",flexWrap:"wrap"}}>
-                <div style={{flex:"1 1 110px",minWidth:0}}>
-                  <label style={{fontSize:10,color:"rgba(201,168,76,.7)",textTransform:"uppercase",letterSpacing:.8,fontFamily:"'Cinzel',serif",marginBottom:6,display:"block"}}>Label</label>
-                  <input value={cl.label} onChange={e=>upd("customLinks",(p.customLinks||[]).map(c=>c.id===cl.id?{...c,label:e.target.value}:c))} placeholder="e.g. Twitch" style={{background:"rgba(201,168,76,.06)",border:"1px solid rgba(201,168,76,.18)",color:"#f4edd8",colorScheme:"dark",borderRadius:8,padding:"10px 12px",fontSize:12,fontFamily:"inherit",width:"100%",boxSizing:"border-box",outline:"none"}}/>
-                </div>
-                <div style={{flex:"2 1 190px",minWidth:0}}>
-                  <label style={{fontSize:10,color:"rgba(201,168,76,.7)",textTransform:"uppercase",letterSpacing:.8,fontFamily:"'Cinzel',serif",marginBottom:6,display:"block"}}>URL</label>
-                  <input value={cl.url} onChange={e=>upd("customLinks",(p.customLinks||[]).map(c=>c.id===cl.id?{...c,url:e.target.value}:c))} placeholder="https://..." style={{background:"rgba(201,168,76,.06)",border:"1px solid rgba(201,168,76,.18)",color:"#f4edd8",colorScheme:"dark",borderRadius:8,padding:"10px 12px",fontSize:12,fontFamily:"inherit",width:"100%",boxSizing:"border-box",outline:"none"}}/>
-                </div>
-                <button onClick={()=>upd("customLinks",(p.customLinks||[]).filter(c=>c.id!==cl.id))} title="Remove this link" style={{flexShrink:0,background:"rgba(232,97,58,.1)",border:"1px solid rgba(232,97,58,.3)",color:"#e8a070",cursor:"pointer",borderRadius:8,width:38,height:38,fontSize:17,lineHeight:1}}>×</button>
-              </div>
-            </div>)}
+          {(p.customLinks||[]).map(cl=><CustomLinkField key={cl.id} link={cl} onSave={v=>upd("customLinks",(p.customLinks||[]).map(c=>c.id===cl.id?{...c,...v}:c))} onRemove={()=>upd("customLinks",(p.customLinks||[]).filter(c=>c.id!==cl.id))}/>)}
           <button onClick={()=>upd("customLinks",[...(p.customLinks||[]),{id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),label:"",url:""}])} style={{display:"flex",alignItems:"center",justifyContent:"center",gap:7,width:"100%",background:"rgba(201,168,76,.06)",border:"1px dashed rgba(201,168,76,.35)",color:"#f0d080",cursor:"pointer",borderRadius:10,padding:"11px",fontSize:12,fontWeight:700,fontFamily:"'Cinzel',serif",letterSpacing:.5,marginTop:2}}><span style={{fontSize:17,lineHeight:1}}>+</span> Add another website</button>
         </div>}
         {tab==="template"&&(premium&&!(premium.isAdmin||planRank(premium.plan)>=1)?<div style={{position:"relative",minHeight:320}}>
@@ -3632,6 +3679,11 @@ if(typeof window!=="undefined"){
     if(likely) __mqCachePrefetch=_mqFetchBoard();
   }catch(e){}
 }
+
+// Landing-page counts: studios counted from the directory (rounded down to the hundred),
+// open roles as a fixed headline number (update when the board grows past the next mark).
+const MQ_STUDIOS_LABEL=(()=>{ try{ const n=new Set(Object.values(COMPANIES_DATA).flatMap(r=>Object.values(r).flat().map(c=>c.name))).size; return (Math.floor(n/100)*100).toLocaleString("en-US")+"+"; }catch(e){ return "1,900+"; } })();
+const MQ_ROLES_LABEL="6,000+";
 
 // Opens the full-page upgrade modal from anywhere (top bar, premium locks) without prop-drilling.
 async function banGate(){
@@ -5691,6 +5743,35 @@ export default function App() {
     }
     return cache;
   },[displayTree,liveJobs,filters,user,jobSort,sortRev]);
+  // Which studios pass the active filters, per state — worked out once when the data or
+  // filters change. (It used to be recomputed for every state on every render, so opening
+  // or closing any tab redid the whole board's filtering.)
+  const companyFilterData=useMemo(()=>{
+    const shown=new Set(), perState={};
+    const jlf=filters.titles.length>0||(filters.experience?.length||0)>0||filters.juniorOnly||filters.noShipped||filters.maxYears>0||filters.remote.length>0||filters.types.length>0||filters.dateFrom||filters.newOnly||filters.minMatch>0||filters.openAppOnly;
+    const volOnly=filters.types.length===1&&filters.types[0]==="Volunteer";
+    const q=(filters.search||"").toLowerCase();
+    const passes=(country,state,name,company)=>{
+      if(!hasAnyFilter)return true;
+      if((filters.tiers?.length||0)>0&&!filters.tiers.includes(companyTier(name)))return false;
+      const c=companyJobsCache[`${country}|${state}|${name}`];
+      const dj=c?c.displayJobs:getDisplayJobs(name,company.jobs,state);
+      let any=null; const anyMatch=()=>any===null?(any=dj.some(j=>matches(j))):any;
+      if(filters.activeOnly&&dj.length===0&&!(company.emailApply||company.registerInterest==="email"||(filters.openAppOnly&&company.registerInterest)))return false;
+      if(filters.emailApplyOnly&&!company.emailApply&&!dj.some(j=>j.isEmailApply))return false;
+      if(volOnly&&(company.volunteer||dj.some(j=>j.isVolunteer||j.type==="Volunteer")))return true;
+      if(q&&!name.toLowerCase().includes(q)&&!anyMatch())return false;
+      if(jlf&&!anyMatch())return false;
+      return true;
+    };
+    for(const [country,states] of Object.entries(displayTree)) for(const [state,companies] of Object.entries(states)){
+      let n=0;
+      for(const [name,company] of Object.entries(companies)) if(passes(country,state,name,company)){ shown.add(`${country}|${state}|${name}`); n++; }
+      perState[`${country}|${state}`]=n;
+    }
+    return {shown,perState};
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[companyJobsCache,displayTree,filters,hasAnyFilter]);
   const appliedJobs=useMemo(()=>{
     const out=[];
     for(const [jid,entry] of Object.entries(user?.applied||{})){
@@ -5728,7 +5809,7 @@ export default function App() {
   return <>
     <Head>
       <title>Main Quest Jobs - Game Industry Job Hub</title>
-      <meta name="description" content="Find your next game industry job. 300+ studios, AI-powered applications."/>
+      <meta name="description" content={`Find your next game industry job. ${MQ_STUDIOS_LABEL} studios and ${MQ_ROLES_LABEL} open roles, with AI-powered applications.`}/>
       <meta name="viewport" content="width=device-width, initial-scale=1"/>
       <link rel="preconnect" href="https://fonts.googleapis.com"/>
       <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous"/>
@@ -5933,7 +6014,7 @@ export default function App() {
                   {cNewJobs&&<span style={{width:16,height:16,borderRadius:"50%",background:"linear-gradient(135deg,#4ade80,#16a34a)",boxShadow:"0 0 8px rgba(74,222,128,.5)",display:"flex",alignItems:"center",justifyContent:"center",animation:"pnew 1.5s ease-in-out infinite"}}><I.Alert s={14} c="#065f46"/></span>}
                   <span style={{fontSize:9,color:"rgba(244,237,216,.4)",background:"rgba(201,168,76,.07)",border:"1px solid rgba(201,168,76,.12)",padding:"2px 8px",borderRadius:20,fontFamily:"'Cinzel',serif"}}>{cTotal} jobs</span>
                 </button>
-                {expanded[cKey]&&<div style={{padding:"4px 10px 10px",display:"flex",flexDirection:"column",gap:5}}>
+                {expanded[cKey]&&<div className="mq-open" style={{padding:"4px 10px 10px",display:"flex",flexDirection:"column",gap:5}}>
                   {Object.entries(states)
                     .filter(([state])=>filters.states.length===0||filters.states.includes(state))
                     .map(([state,companies])=>{
@@ -5942,18 +6023,7 @@ export default function App() {
                       const sTotal=sCounts.total;
                       const sNewJobs=sCounts.hasNew;
                       // Count companies that survive the active filters
-                      const sCompaniesShown=Object.entries(companies).filter(([nm,co])=>{
-                        if(!hasAnyFilter)return true;
-                        if((filters.tiers?.length||0)>0&&!filters.tiers.includes(companyTier(nm)))return false;
-                        const dj=getDisplayJobs(nm,co.jobs,state);
-                        if(filters.activeOnly&&dj.length===0&&!(co.emailApply||co.registerInterest==="email"||(filters.openAppOnly&&co.registerInterest)))return false;
-                        if(filters.emailApplyOnly&&!co.emailApply&&!dj.some(j=>j.isEmailApply))return false;
-                        if(filters.types.length===1&&filters.types[0]==="Volunteer"&&(co.volunteer||dj.some(j=>j.isVolunteer||j.type==="Volunteer")))return true;
-                        if(filters.search){const q=filters.search.toLowerCase();const nameHit=nm.toLowerCase().includes(q);if(!nameHit&&!dj.some(j=>matches(j)))return false;}
-                        const jlf=filters.titles.length>0||(filters.experience?.length||0)>0||filters.juniorOnly||filters.noShipped||filters.maxYears>0||filters.remote.length>0||filters.types.length>0||filters.dateFrom||filters.newOnly||filters.minMatch>0||filters.openAppOnly;
-                        if(jlf&&!dj.some(j=>matches(j)))return false;
-                        return true;
-                      }).length;
+                      const sCompaniesShown=companyFilterData.perState[`${country}|${state}`]||0;
                       // Hide this state entirely if a filter is active and nothing in it matches
                       if(hasAnyFilter&&sCompaniesShown===0)return null;
                       return <div key={state} style={{background:"rgba(201,168,76,.03)",border:"1px solid rgba(201,168,76,.08)",borderRadius:10,overflow:"hidden"}}>
@@ -5963,31 +6033,10 @@ export default function App() {
                           {sNewJobs&&<span style={{width:14,height:14,borderRadius:"50%",background:"linear-gradient(135deg,#4ade80,#16a34a)",boxShadow:"0 0 8px rgba(74,222,128,.5)",display:"flex",alignItems:"center",justifyContent:"center",animation:"pnew 1.5s ease-in-out infinite"}}><I.Alert s={12} c="#065f46"/></span>}
                           <span style={{fontSize:9,color:"rgba(244,237,216,.35)",background:"rgba(201,168,76,.06)",border:"1px solid rgba(201,168,76,.1)",padding:"1px 7px",borderRadius:20}}>{sTotal} jobs · {Object.keys(companies).length} co.</span>
                         </button>
-                        {expanded[sKey]&&<div style={{padding:"4px 8px 8px",display:"flex",flexDirection:"column",gap:4}}>
+                        {expanded[sKey]&&<div className="mq-open" style={{padding:"4px 8px 8px",display:"flex",flexDirection:"column",gap:4}}>
                           {Object.entries(companies)
                             .sort((a,b)=>a[0].localeCompare(b[0]))
-                            .filter(([name,company])=>{
-                              if(!hasAnyFilter)return true;
-                              // Industry Tier: company's tier must be among selected tiers.
-                              if((filters.tiers?.length||0)>0&&!filters.tiers.includes(companyTier(name)))return false;
-                              const displayJobs=getDisplayJobs(name,company.jobs,state);
-                              // Active Listings Only: company must have at least one real job.
-                              // Email-apply companies are an exception — they actively invite
-                              // applications by email even without live listings, so keep them.
-                              const isEmailApplyCo=company.emailApply||company.registerInterest==="email";
-                              if(filters.activeOnly&&displayJobs.length===0&&!isEmailApplyCo&&!(filters.openAppOnly&&company.registerInterest))return false;
-                              // Email Apply Only: company must have an email-apply job (or be flagged emailApply)
-                              if(filters.emailApplyOnly&&!company.emailApply&&!displayJobs.some(j=>j.isEmailApply))return false;
-                              // Volunteer type filter: show companies flagged volunteer even with no listings
-                              const volunteerFilterOnly=filters.types.length===1&&filters.types[0]==="Volunteer";
-                              if(volunteerFilterOnly&&(company.volunteer||displayJobs.some(j=>j.isVolunteer||j.type==="Volunteer")))return true;
-                              // Search: company qualifies only if its name matches OR it has a matching job.
-                              if(filters.search){const q=filters.search.toLowerCase();const nameHit=name.toLowerCase().includes(q);if(!nameHit&&!displayJobs.some(j=>matches(j)))return false;}
-                              // Job-level filters: company must have at least one job that passes them.
-                              const jobLevelFilters=filters.titles.length>0||(filters.experience?.length||0)>0||filters.juniorOnly||filters.noShipped||filters.maxYears>0||filters.remote.length>0||filters.types.length>0||filters.dateFrom||filters.newOnly||filters.minMatch>0||filters.openAppOnly;
-                              if(jobLevelFilters&&!displayJobs.some(j=>matches(j)))return false;
-                              return true;
-                            })
+                            .filter(([name])=>companyFilterData.shown.has(`${country}|${state}|${name}`))
                             .map(([name,company])=>{
                               const coKey=`co-${country}-${state}-${name}`;
                               const cached=companyJobsCache[`${country}|${state}|${name}`]||{};
@@ -6011,7 +6060,7 @@ export default function App() {
                                   {(company.volunteer||fJobs.some(j=>j.isVolunteer||j.type==="Volunteer"))&&<span style={{fontSize:9,color:"#7ecfb3",background:"rgba(126,207,179,.12)",border:"1px solid rgba(126,207,179,.3)",padding:"1px 7px",borderRadius:20,fontFamily:"'Cinzel',serif",fontWeight:700,marginRight:5}}>Volunteer</span>}
                                   {isLive&&<span style={{background:"rgba(126,207,179,.12)",border:"1px solid rgba(126,207,179,.3)",color:"#7ecfb3",borderRadius:20,fontSize:8,padding:"1px 6px",fontWeight:700,marginRight:3}}>● Live</span>}<span style={{fontSize:9,color:"rgba(244,237,216,.35)",background:"rgba(201,168,76,.06)",border:"1px solid rgba(201,168,76,.1)",padding:"1px 7px",borderRadius:20,fontStyle:noJobs?"italic":"normal"}}>{(()=>{const hasSource=!!ATS_STUDIOS[name];const isLoading=liveJobs[name]===undefined&&hasSource;return isLoading?"Checking…":noJobs?"No openings":`${fJobs.length} opening${fJobs.length!==1?"s":""}`;})()}</span>
                                 </button>
-                                {expanded[coKey]&&<div style={{padding:"6px 8px 8px",display:"flex",flexDirection:"column",gap:5}}>
+                                {expanded[coKey]&&<div className="mq-open" style={{padding:"6px 8px 8px",display:"flex",flexDirection:"column",gap:5}}>
                                   {noJobs
                                     ?(company.email
                                       ?<JobCard key={`${name}-emailapply`} job={{id:`${name}-emailapply`,title:"General Application",company:name,url:company.url,applyUrl:company.url,email:company.email,applyEmail:company.email,isEmailApply:true,experience:"",type:"Full-time",salary:"",isRemote:false,isHybrid:false,posted:null,postedStr:"",daysAgo:0,isNew:false,isVolunteer:!!company.volunteer,emailSpecifics:EMAIL_SPECIFICS[name]||null,summary:EMAIL_SPECIFICS[name]?`${name} accepts applications by email. They ask that you include: ${EMAIL_SPECIFICS[name]}${/[.!?]$/.test(EMAIL_SPECIFICS[name])?"":"."} Send to ${company.email}.`:`${name} accepts applications by email. Send your resume to ${company.email} to be considered — they'll reach out if there's a fit.`,responsibilities:[],requirements:[]}} user={user} guest={guest} onRequestLogin={requestLogin} onApplied={markApplied}/>

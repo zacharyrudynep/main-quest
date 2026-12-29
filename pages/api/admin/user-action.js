@@ -15,6 +15,7 @@
 import { supabaseAdmin } from "../../../lib/supabaseAdmin";
 import { sendVerificationEmail } from "../../../lib/resend";
 import crypto from "crypto";
+import { storeVerification } from "../../../lib/emailVerification";
 
 const SITE = process.env.NEXT_PUBLIC_SITE_URL || "https://mainquestjobs.com";
 
@@ -120,10 +121,8 @@ export default async function handler(req, res) {
       const token = crypto.randomUUID();
       const code = String(crypto.randomInt(0, 1000000)).padStart(6, "0");
       try {
-        await supabaseAdmin.from("email_verifications").insert({
-          token, code, user_id: userId, email,
-          expires_at: new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
-        });
+        const st = await storeVerification(supabaseAdmin, { token, code, userId, email });
+        if (!st.ok) return res.status(500).json({ error: "Couldn't save a verification code: " + String(st.error || "").slice(0, 160) });
         await sendVerificationEmail(email, name, `${SITE}/api/auth/verify-email?token=${token}`, code, true);
       } catch (e) {
         return res.status(500).json({ error: "Couldn't send the email: " + String((e && e.message) || e).slice(0, 180) });

@@ -37,7 +37,9 @@ export default async function handler(req, res) {
     if (qErr) return res.status(500).json({ error: "Could not verify the code. Please try again." });
 
     const norm = (v) => String(v == null ? "" : v).trim().padStart(6, "0");
-    const matches = (rows || []).filter((r) => norm(r.code) === code);
+    if (!rows || rows.length === 0)
+      return res.status(400).json({ error: "There's no active code for your account — tap Resend to get a new one." });
+    const matches = rows.filter((r) => norm(r.code) === code);
     if (matches.length === 0)
       return res.status(400).json({ error: "That code is incorrect. Double-check it, or resend a new one." });
     const row = matches.find((r) => !r.expires_at || new Date(r.expires_at).getTime() > Date.now());
