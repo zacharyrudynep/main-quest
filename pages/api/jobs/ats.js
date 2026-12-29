@@ -371,6 +371,22 @@ export default async function handler(req, res) {
           page++;
         }
       }
+      // Extra feed to merge in (Personio's default-language feed), deduped by id.
+      if (r.ok && v.also) {
+        try {
+          const r3 = (await smartFetch(v.also, { ...opts, signal: AbortSignal.timeout(20000) })).r;
+          if (r3.ok) {
+            const t3 = await r3.text();
+            let raw3; try { raw3 = JSON.parse(t3); } catch { raw3 = { __html: t3 }; }
+            const more = v.pick(raw3);
+            if (Array.isArray(more)) {
+              if (!slugValid) { slugValid = true; validVia = v.also; }
+              const have = new Set(jobs.map(j => String(j.id)));
+              for (const j of more) if (!have.has(String(j.id))) jobs.push(j);
+            }
+          }
+        } catch (e) {}
+      }
       attempts.push({ url: v.url, status, found: jobs.length, validShape: isValidShape, ...(sf.worker ? { via: 'cloudflare-worker' } : {}), ...(v.optional ? { optional: true } : {}), ...(wrongType ? { note: 'got a web page, not job data' } : {}) });
       if (jobs.length > 0) {
         CACHE_HIT();
@@ -497,8 +513,13 @@ function buildVariants(platform, slug) {
     case 'personio':
       // Personio exposes a public XML feed per company. Some accounts are .de, some .com.
       return [
-        { url: `https://${slug}.jobs.personio.de/xml?language=en`, html: true, pick: d => extractPersonio(d) },
-        { url: `https://${slug}.jobs.personio.com/xml?language=en`, html: true, optional: true, pick: d => extractPersonio(d) },
+        // ?language=en only lists postings that HAVE an English version — a German-only job
+        // (common at German studios) is missing from it. So read the English feed AND the
+        // company's default-language feed and merge them (English wins where both exist).
+        { url: `https://${slug}.jobs.personio.de/xml?language=en`, html: true, pick: d => extractPersonio(d),
+          also: `https://${slug}.jobs.personio.de/xml` },
+        { url: `https://${slug}.jobs.personio.com/xml?language=en`, html: true, optional: true, pick: d => extractPersonio(d),
+          also: `https://${slug}.jobs.personio.com/xml` },
       ];
     case 'rippling':
       // Unauthenticated Rippling career-board feed. Returns { items, totalItems,
