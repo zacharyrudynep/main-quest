@@ -480,6 +480,13 @@ function buildVariants(platform, slug) {
       return [
         { url: `https://${String(slug).replace(/\.applytojobs\.ca.*$/i, '')}.applytojobs.ca/`, html: true, pick: d => extractHumi(d, slug) },
       ];
+    case 'leapsome':
+      // Leapsome Recruiting: public board at jobs.leapsome.com/{slug}, server-rendered —
+      // jobs grouped by department, each linking to /{slug}/jobs/{job-slug} with
+      // "Department · Location · Work arrangement · Full-time · Base salary". Parsed by extractLeapsome.
+      return [
+        { url: `https://jobs.leapsome.com/${encodeURIComponent(slug)}`, html: true, pick: d => extractLeapsome(d, slug) },
+      ];
     case 'pinpoint':
       // Pinpoint: public JSON list of open postings at {slug}.pinpointhq.com/postings.json
       return [
@@ -878,5 +885,44 @@ function extractHumi(d, slug) {
     jobs.push({ id, title, url: `https://${host}/${m[1]}/${id}`, location: loc, workplace: work, department: dept, employmentType: type, postedDate: date });
   }
   if (!jobs.length && !/Job Board|No (open|current) (positions|openings|job postings)|0 Job Postings/i.test(html)) return null;
+  return jobs;
+}
+
+// Leapsome board (jobs.leapsome.com/{slug}) → job objects. Each opening links to
+// /{slug}/jobs/{job-slug}; the card shows the title, then department, location, work
+// arrangement (On-site/Hybrid/Remote), employment type and an optional salary band.
+// Null when the page isn't a Leapsome board.
+function extractLeapsome(d, slug) {
+  const html = (d && d.__html) || '';
+  if (!/leapsome|Open positions/i.test(html)) return null;
+  const esc = String(slug).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`<a\\b[^>]*href=["'](?:https?://jobs\\.leapsome\\.com)?/${esc}/jobs/([a-z0-9][a-z0-9-]*)/?["'][^>]*>([\\s\\S]*?)</a>`, 'gi');
+  const TYPES = /\b(full[- ]time|part[- ]time|contract|internship|working student|temporary|freelance)\b/i;
+  const WORK = /\b(on-?site|hybrid|remote)\b/i;
+  const jobs = [], seen = new Set();
+  let m;
+  while ((m = re.exec(html))) {
+    const id = m[1];
+    if (seen.has(id)) continue;
+    let parts = m[2].split(/<[^>]+>/).map(_dec).filter(Boolean);
+    if (parts.length <= 1) parts = parts.concat(html.slice(re.lastIndex, re.lastIndex + 800).split(/<a\b/i)[0].split(/<[^>]+>/).map(_dec).filter(Boolean));
+    const title = parts[0] || '';
+    if (!title || /^(apply( now)?|view( job)?|see (all|more))$/i.test(title)) continue;
+    seen.add(id);
+    const before = html.slice(Math.max(0, m.index - 6000), m.index);
+    const hs = [...before.matchAll(/<h[1-3][^>]*>([\s\S]*?)<\/h[1-3]>/gi)].map(x => _dec(x[1])).filter(t => t && !/open positions/i.test(t));
+    const dept = hs.length ? hs[hs.length - 1] : '';
+    const rest = parts.slice(1);
+    const salary = rest.find(x => /salary|[€$£]\s?\d|\d\s?[€$£]/i.test(x)) || '';
+    let meta = rest.filter(x => x !== salary).join(' · ').replace(/\s*·\s*/g, ' · ');
+    const type = (meta.match(TYPES) || [])[1] || '';
+    const work = ((meta.match(WORK) || [])[1] || '').toLowerCase();
+    let loc = meta.replace(TYPES, '').replace(WORK, '');
+    if (dept) loc = loc.replace(new RegExp('^\\s*' + dept.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b'), '');
+    loc = loc.split('·').map(x => x.trim()).filter(Boolean).filter(x => x !== dept)[0] || '';
+    jobs.push({ id, title, url: `https://jobs.leapsome.com/${slug}/jobs/${id}`, department: dept, location: loc.slice(0, 120),
+      workplace: work.replace('onsite', 'on-site'), employmentType: type, salary: salary.replace(/^.*?salary:?\s*/i, '') });
+  }
+  if (!jobs.length && !/Open positions|No open positions/i.test(html)) return null;
   return jobs;
 }
