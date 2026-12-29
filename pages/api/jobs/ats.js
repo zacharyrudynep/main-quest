@@ -473,6 +473,13 @@ function buildVariants(platform, slug) {
     case 'avature':
     case 'phenom':
       return [{ url: `https://${String(slug).replace(/^https?:\/\//, '')}`, html: true, pick: () => [] }]; // handled above
+    case 'humi':
+      // Humi (Canadian HR/payroll; JazzHR boards that moved here now show "Powered by Humi").
+      // Public board: {slug}.applytojobs.ca, server-rendered, grouped by department; each job
+      // links to /{department}/{id}. Parsed by extractHumi below.
+      return [
+        { url: `https://${String(slug).replace(/\.applytojobs\.ca.*$/i, '')}.applytojobs.ca/`, html: true, pick: d => extractHumi(d, slug) },
+      ];
     case 'pinpoint':
       // Pinpoint: public JSON list of open postings at {slug}.pinpointhq.com/postings.json
       return [
@@ -837,4 +844,39 @@ function extractPaylocityPage(d) {
     else if (c === '}' && --depth === 0) { try { return JSON.parse(html.slice(s, k + 1)); } catch (e) { return null; } }
   }
   return null;
+}
+
+// Humi board ({slug}.applytojobs.ca): server-rendered, jobs grouped under department
+// headings; each job links to /{department}/{id} and shows "[remote|hybrid] City, Region,
+// Country . [full-time] . Month D, YYYY". Null when the page isn't a Humi board.
+function extractHumi(d, slug) {
+  const html = (d && d.__html) || '';
+  if (!/applytojobs|humi|Job Board|Job Posting/i.test(html)) return null;
+  const host = `${String(slug).replace(/\.applytojobs\.ca.*$/i, '')}.applytojobs.ca`;
+  const re = /<a\b[^>]*href=["'](?:https?:\/\/[a-z0-9-]+\.applytojobs\.ca)?\/([^"'\/?#]+)\/(\d+)\/?["'][^>]*>([\s\S]*?)<\/a>/gi;
+  const DATE = /\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2},\s+\d{4}\b/;
+  const jobs = [], seen = new Set();
+  let m;
+  while ((m = re.exec(html))) {
+    const id = m[2];
+    if (seen.has(id)) continue;
+    const parts = m[3].split(/<[^>]+>/).map(_dec).filter(Boolean);
+    // Inner text of the link, or (when the link holds only the title) the text right after it.
+    const tail = parts.length > 1 ? parts.slice(1) : html.slice(re.lastIndex, re.lastIndex + 900).split(/<a\b/i)[0].split(/<[^>]+>/).map(_dec).filter(Boolean);
+    const title = parts[0] || '';
+    if (!title || title.length > 200 || /^(apply|view|learn more)$/i.test(title)) continue;
+    seen.add(id);
+    const meta = tail.join(' ').replace(/\s+\.\s+/g, ' . ').trim();
+    const date = (meta.match(DATE) || [])[0] || '';
+    let loc = meta.split(' . ')[0] || '';
+    let work = '';
+    const wm = loc.match(/^(remote|hybrid|on-?site|in[- ]office)\s+/i);
+    if (wm) { work = wm[1].toLowerCase(); loc = loc.slice(wm[0].length); }
+    if (DATE.test(loc)) loc = '';
+    const dept = decodeURIComponent(m[1].replace(/\+/g, ' ')).replace(/\b\w/g, c => c.toUpperCase());
+    const type = (meta.match(/\b(full[- ]time|part[- ]time|contract|internship|temporary|casual)\b/i) || [])[1] || '';
+    jobs.push({ id, title, url: `https://${host}/${m[1]}/${id}`, location: loc, workplace: work, department: dept, employmentType: type, postedDate: date });
+  }
+  if (!jobs.length && !/Job Board|No (open|current) (positions|openings|job postings)|0 Job Postings/i.test(html)) return null;
+  return jobs;
 }

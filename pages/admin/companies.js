@@ -11,7 +11,7 @@ import { AtsVerifier, checkOne, boardUrl } from "../../lib/AtsVerify";
 const GOLD = "#c9a84c";
 const G = "linear-gradient(135deg,#c9a84c,#e8613a)";
 const TIERS = ["", "AAA", "AA", "Indie", "Publishers", "Outsourcing"];
-const ATS_PLATFORMS = ["", "applytojob", "ashby", "avature", "bamboohr", "breezy", "dayforce", "greenhouse", "hrmos", "jobvite", "lever", "paylocity", "personio", "phenom", "pinpoint", "recruitee", "rippling", "smartrecruiters", "teamtailor", "workable", "workday"];
+const ATS_PLATFORMS = ["", "applytojob", "ashby", "avature", "bamboohr", "breezy", "dayforce", "greenhouse", "hrmos", "humi", "jobvite", "lever", "paylocity", "personio", "phenom", "pinpoint", "recruitee", "rippling", "smartrecruiters", "teamtailor", "workable", "workday"];
 const RI_MODES = [["none", "None"], ["link", "External link"], ["email", "Register by email"], ["contact", "Contact page"]];
 const INTERN = [["unknown", "Unknown"], ["yes", "Offers internships"], ["no", "No internships"]];
 
