@@ -1,10 +1,10 @@
 import Head from "next/head";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { supabase } from "../lib/supabase";
+import AdminNav, { ADMIN_SECTIONS } from "../lib/AdminNav";
 
 const GOLD = "#c9a84c", G = "linear-gradient(135deg,#c9a84c,#e8613a)";
-const TABS = [["overview", "Overview"], ["jobs", "Jobs & Search"], ["newjobs", "New Jobs"], ["applications", "Applications"], ["users", "Users"], ["engagement", "Engagement"], ["revenue", "Premium & Revenue"], ["aitx", "AI Transactions"], ["tools", "Tools"]];
-const COUNTRY_NAMES = { US:"United States", GB:"United Kingdom", CA:"Canada", DE:"Germany", FR:"France", NL:"Netherlands", SE:"Sweden", FI:"Finland", NO:"Norway", DK:"Denmark", PL:"Poland", ES:"Spain", IT:"Italy", IE:"Ireland", PT:"Portugal", BE:"Belgium", CH:"Switzerland", AT:"Austria", CZ:"Czechia", RO:"Romania", UA:"Ukraine", RU:"Russia", TR:"Turkey", JP:"Japan", KR:"South Korea", CN:"China", IN:"India", SG:"Singapore", PH:"Philippines", ID:"Indonesia", MY:"Malaysia", TH:"Thailand", VN:"Vietnam", AU:"Australia", NZ:"New Zealand", BR:"Brazil", MX:"Mexico", AR:"Argentina", CL:"Chile", CO:"Colombia", ZA:"South Africa", NG:"Nigeria", EG:"Egypt", KE:"Kenya", IL:"Israel", AE:"UAE", SA:"Saudi Arabia", PK:"Pakistan", BD:"Bangladesh", HK:"Hong Kong", TW:"Taiwan", GR:"Greece", HU:"Hungary", BG:"Bulgaria", HR:"Croatia", RS:"Serbia", SK:"Slovakia", SI:"Slovenia", LT:"Lithuania", LV:"Latvia", EE:"Estonia", IS:"Iceland", LU:"Luxembourg" };
+const COUNTRY_NAMES = { US:"United States", GB:"United Kingdom", CA:"Canada", DE:"Germany", FR:"France", NL:"Netherlands", SE:"Sweden", FI:"Finland", NO:"Norway", DK:"Denmark", PL:"Poland", ES:"Spain", IT:"Italy", IE:"Ireland", PT:"Portugal", BE:"Belgium", CH:"Switzerland", AT:"Austria", CZ:"Czechia", RO:"Romania", UA:"Ukraine", RU:"Russia", TR:"Türkiye", IL:"Israel", IN:"India", JP:"Japan", KR:"South Korea", CN:"China", HK:"Hong Kong", TW:"Taiwan", SG:"Singapore", AU:"Australia", NZ:"New Zealand", BR:"Brazil", MX:"Mexico", AR:"Argentina", CL:"Chile", CO:"Colombia", ZA:"South Africa", NG:"Nigeria", EG:"Egypt", AE:"UAE", SA:"Saudi Arabia", PH:"Philippines", ID:"Indonesia", MY:"Malaysia", TH:"Thailand", VN:"Vietnam", PK:"Pakistan", BD:"Bangladesh" };
 const SEGMENT_LABELS = { student: "Student", grad: "Post Grad", veteran: "Industry Veteran" };
 const HEARD_LABELS = { linkedin: "LinkedIn", google: "Google / Search", word_of_mouth: "Word of mouth", school: "School / University", other: "Other" };
 function countryLabel(code) {
@@ -12,120 +12,66 @@ function countryLabel(code) {
   const flag = /^[A-Z]{2}$/.test(cc) ? cc.replace(/./g, (ch) => String.fromCodePoint(127397 + ch.charCodeAt(0))) : "";
   return `${flag} ${COUNTRY_NAMES[cc] || cc}`.trim();
 }
+const money = (v) => `$${(Number(v) || 0).toLocaleString("en-US", { minimumFractionDigits: (Number(v) || 0) % 1 ? 2 : 0, maximumFractionDigits: 2 })}`;
+const ago = (t) => { if (!t) return "never"; const m = Math.round((Date.now() - t) / 60000); if (m < 1) return "just now"; if (m < 60) return `${m}m ago`; const h = Math.round(m / 60); return h < 48 ? `${h}h ago` : `${Math.round(h / 24)}d ago`; };
 
+async function authFetch(url, opts = {}) {
+  const { data } = await supabase.auth.getSession();
+  const token = data && data.session && data.session.access_token;
+  return fetch(url, { ...opts, headers: { ...(opts.headers || {}), Authorization: `Bearer ${token}` } });
+}
+// Loads one admin API once (when `on` turns true) → { data, status, reload }.
+function useAdminData(url, on) {
+  const [data, setData] = useState(null);
+  const [status, setStatus] = useState("idle");
+  const [n, setN] = useState(0);
+  useEffect(() => {
+    if (!on) return;
+    let alive = true;
+    setStatus((s) => (s === "ready" ? "ready" : "loading"));
+    authFetch(url).then(async (r) => {
+      if (!alive) return;
+      if (!r.ok) { setStatus("error"); return; }
+      setData(await r.json()); setStatus("ready");
+    }).catch(() => { if (alive) setStatus("error"); });
+    return () => { alive = false; };
+  }, [url, on, n]);
+  return { data, status, reload: () => setN((x) => x + 1) };
+}
 
 export default function Admin() {
   const [status, setStatus] = useState("loading");
   const [s, setS] = useState(null);
-  const [tab, setTab] = useState("overview");
-  const [rev, setRev] = useState(null);
-  const [revStatus, setRevStatus] = useState("idle");
-  const [eng, setEng] = useState(null);
-  const [engStatus, setEngStatus] = useState("idle");
-  const [live, setLive] = useState(null);
-  const [aitx, setAitx] = useState(null);
-  const [aitxStatus, setAitxStatus] = useState("idle");
-  const [usersData, setUsersData] = useState(null);
-  const [usersStatus, setUsersStatus] = useState("idle");
+  const [tab, setTabState] = useState("overview");
+  const [jobsView, setJobsView] = useState("activity");
+  const [revView, setRevView] = useState("revenue");
   const [uq, setUq] = useState("");
   const [selUser, setSelUser] = useState(null);
-  const [njobs, setNjobs] = useState(null);
-  const [njStatus, setNjStatus] = useState("idle");
+  const [live, setLive] = useState(null);
 
+  // ?tab=… so the Company Editor / ATS Detector / Feed Health pages can link straight back.
   useEffect(() => {
-    if (tab !== "engagement" || engStatus !== "idle") return;
-    setEngStatus("loading");
-    (async () => {
-      try {
-        const { data } = await supabase.auth.getSession();
-        const token = data && data.session && data.session.access_token;
-        const r = await fetch("/api/admin/engagement", { headers: { Authorization: `Bearer ${token}` } });
-        if (!r.ok) { setEngStatus("error"); return; }
-        setEng(await r.json());
-        setEngStatus("ready");
-      } catch (e) { setEngStatus("error"); }
-    })();
-  }, [tab, engStatus]); // idle | loading | ready | error
+    try { const t = new URLSearchParams(window.location.search).get("tab"); if (t && ADMIN_SECTIONS.some((x) => x.id === t)) setTabState(t); } catch (e) {}
+  }, []);
+  const setTab = (t) => { setTabState(t); try { const u = new URL(window.location.href); if (t === "overview") u.searchParams.delete("tab"); else u.searchParams.set("tab", t); window.history.replaceState(null, "", u.toString()); } catch (e) {} };
 
-  // Live & Visits — refreshes every 60s while the Engagement tab is open and visible.
+  const ready = status === "ready";
+  const eng = useAdminData("/api/admin/engagement", ready && (tab === "overview" || tab === "audience"));
+  const rev = useAdminData("/api/admin/revenue", ready && (tab === "overview" || tab === "revenue"));
+  const health = useAdminData("/api/admin/feed-health", ready && (tab === "overview" || tab === "directory"));
+  const users = useAdminData("/api/admin/users", ready && tab === "audience");
+  const njobs = useAdminData("/api/admin/new-jobs", ready && tab === "jobs" && jobsView === "new");
+  const aitx = useAdminData("/api/admin/ai-transactions", ready && tab === "revenue" && revView === "ai");
+
+  // Live visitors — on Overview and Audience, refreshed every 60s while the page is visible.
   useEffect(() => {
-    if (tab !== "engagement") return;
+    if (!ready || (tab !== "overview" && tab !== "audience")) return;
     let alive = true;
-    const pull = async () => {
-      try {
-        const { data } = await supabase.auth.getSession();
-        const token = data && data.session && data.session.access_token;
-        const r = await fetch("/api/admin/live", { headers: { Authorization: `Bearer ${token}` } });
-        if (!r.ok) return;
-        const j = await r.json();
-        if (alive) setLive(j);
-      } catch (e) {}
-    };
+    const pull = async () => { try { const r = await authFetch("/api/admin/live"); if (r.ok) { const j = await r.json(); if (alive) setLive(j); } } catch (e) {} };
     pull();
-    // 60s (server caches for 60s anyway); skipped while the admin tab is in the background.
     const id = setInterval(() => { if (!document.hidden) pull(); }, 60000);
     return () => { alive = false; clearInterval(id); };
-  }, [tab]);
-
-  useEffect(() => {
-    if (tab !== "newjobs" || njStatus !== "idle") return;
-    setNjStatus("loading");
-    (async () => {
-      try {
-        const { data } = await supabase.auth.getSession();
-        const token = data && data.session && data.session.access_token;
-        const r = await fetch("/api/admin/new-jobs", { headers: { Authorization: `Bearer ${token}` } });
-        if (!r.ok) { setNjStatus("error"); return; }
-        setNjobs(await r.json());
-        setNjStatus("ready");
-      } catch (e) { setNjStatus("error"); }
-    })();
-  }, [tab, njStatus]);
-
-  useEffect(() => {
-    if (tab !== "aitx" || aitxStatus !== "idle") return;
-    setAitxStatus("loading");
-    (async () => {
-      try {
-        const { data } = await supabase.auth.getSession();
-        const token = data && data.session && data.session.access_token;
-        const r = await fetch("/api/admin/ai-transactions", { headers: { Authorization: `Bearer ${token}` } });
-        if (!r.ok) { setAitxStatus("error"); return; }
-        setAitx(await r.json());
-        setAitxStatus("ready");
-      } catch (e) { setAitxStatus("error"); }
-    })();
-  }, [tab, aitxStatus]);
-
-  useEffect(() => {
-    if (tab !== "revenue" || revStatus !== "idle") return;
-    setRevStatus("loading");
-    (async () => {
-      try {
-        const { data } = await supabase.auth.getSession();
-        const token = data && data.session && data.session.access_token;
-        const r = await fetch("/api/admin/revenue", { headers: { Authorization: `Bearer ${token}` } });
-        if (!r.ok) { setRevStatus("error"); return; }
-        setRev(await r.json());
-        setRevStatus("ready");
-      } catch (e) { setRevStatus("error"); }
-    })();
-  }, [tab, revStatus]);
-
-  useEffect(() => {
-    if (tab !== "users" || usersStatus !== "idle") return;
-    setUsersStatus("loading");
-    (async () => {
-      try {
-        const { data } = await supabase.auth.getSession();
-        const token = data && data.session && data.session.access_token;
-        const r = await fetch("/api/admin/users", { headers: { Authorization: `Bearer ${token}` } });
-        if (!r.ok) { setUsersStatus("error"); return; }
-        setUsersData(await r.json());
-        setUsersStatus("ready");
-      } catch (e) { setUsersStatus("error"); }
-    })();
-  }, [tab, usersStatus]);
+  }, [ready, tab]);
 
   useEffect(() => {
     (async () => {
@@ -142,6 +88,11 @@ export default function Admin() {
     })();
   }, []);
 
+  const E = eng.data, R = rev.data, H = health.data;
+  const revOk = R && R.configured;
+  const healthIssues = (H && H.issues) || [];
+  const healthHigh = healthIssues.filter((i) => i.sev === "high").length;
+
   return (
     <>
       <Head>
@@ -150,183 +101,220 @@ export default function Admin() {
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;600;700;800&family=Cinzel+Decorative:wght@700&display=swap" rel="stylesheet" />
       </Head>
-      <div style={{ minHeight: "100vh", overflowX: "hidden", maxWidth: "100%", background: "radial-gradient(1100px 620px at 50% -12%, rgba(139,32,32,.14), transparent), #080608", color: "#f4edd8", fontFamily: "system-ui,-apple-system,Segoe UI,Roboto,sans-serif", padding: "28px 20px 60px" }}>
-        <div style={{ maxWidth: 1080, margin: "0 auto" }}>
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12, marginBottom: 20 }}>
-            <div style={{ fontFamily: "'Cinzel Decorative',serif", fontSize: 22, fontWeight: 700, background: G, WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent" }}>Main Quest — Admin</div>
-            <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-              <a href="/admin/companies" style={{ textDecoration: "none", background: G, color: "#0a0608", fontSize: 12.5, fontFamily: "'Cinzel',serif", fontWeight: 800, letterSpacing: .4, padding: "9px 16px", borderRadius: 9, boxShadow: "0 4px 16px rgba(201,168,76,.3)", whiteSpace: "nowrap" }}>Company Editor →</a>
-              <a href="/" style={{ textDecoration: "none", color: "rgba(244,237,216,.55)", fontSize: 12, fontFamily: "'Cinzel',serif" }}>← Back to board</a>
-            </div>
-          </div>
+      <style>{`@keyframes pnew{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.55;transform:scale(1.25)}}@keyframes mqfade{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}.mq-sec{animation:mqfade .22s ease-out}`}</style>
+      <div style={{ minHeight: "100vh", overflowX: "hidden", maxWidth: "100%", background: "radial-gradient(1100px 620px at 50% -12%, rgba(139,32,32,.14), transparent), #080608", color: "#f4edd8", fontFamily: "system-ui,-apple-system,Segoe UI,Roboto,sans-serif", padding: "22px 18px 60px", boxSizing: "border-box" }}>
+        <div style={{ maxWidth: 1140, margin: "0 auto" }}>
+          <AdminNav current={ready ? tab : null} onSelect={ready ? setTab : null} />
 
           {status === "loading" && <Note>Loading…</Note>}
           {status === "login" && <AdminLogin />}
-          {status === "denied" && <Note>You’re signed in with an account that isn’t the owner. <button onClick={async () => { try { await supabase.auth.signOut(); } catch (e) {} setStatus("login"); }} style={{ background: "none", border: "none", padding: 0, color: GOLD, cursor: "pointer", font: "inherit", textDecoration: "underline" }}>Sign out &amp; sign in as the owner</button>, or go <a href="/" style={{ color: GOLD }}>back to the board</a>.</Note>}
+          {status === "denied" && <Note>You’re signed in with an account that isn’t the owner. <button onClick={async () => { try { await supabase.auth.signOut(); } catch (e) {} setStatus("login"); }} style={{ background: "none", border: "none", padding: 0, color: GOLD, cursor: "pointer", textDecoration: "underline", fontSize: 13 }}>Sign in as the owner</button></Note>}
           {status === "error" && <Note>Couldn't load stats. Check that the <code>events</code> / <code>saved_jobs</code> tables exist and <code>ADMIN_EMAIL</code> is set.</Note>}
 
-          {status === "ready" && s && (
-            <>
-              <div style={{ display: "flex", gap: 8, marginBottom: 22, flexWrap: "wrap" }}>
-                {TABS.map(([id, label]) => (
-                  <button key={id} onClick={() => setTab(id)} style={{ background: tab === id ? "rgba(201,168,76,.16)" : "rgba(201,168,76,.05)", border: `1px solid ${tab === id ? "rgba(201,168,76,.45)" : "rgba(201,168,76,.14)"}`, color: tab === id ? "#f0d080" : "rgba(244,237,216,.55)", cursor: "pointer", borderRadius: 20, fontSize: 12, padding: "7px 16px", fontFamily: "'Cinzel',serif", fontWeight: 600, letterSpacing: .4 }}>{label}</button>
-                ))}
-              </div>
-
+          {ready && s && (
+            <div key={tab} className="mq-sec">
+              {/* ───────────── OVERVIEW ───────────── */}
               {tab === "overview" && (
                 <>
+                  <LiveHero live={live} eng={E} />
                   <Kpis items={[
-                    ["Active Users", s.activeUsers, null, null, "Accounts that currently exist — drops when someone deletes their account."], ["Lifetime Users", s.lifetimeUsers, "never decreases", "#e8a070", "The most accounts you’ve ever had. Tracks Active Users but never drops when someone deletes their account."], ["Premium", s.premiumUsers, `${s.premiumPct}% of users`, "#7ecfb3"],
-                    ["Applications", s.totalApplications], ["Saves", s.totalSaves, null, "#e8a070"],
-                    ["Job Views", s.totalViews, null, "#e8a070"], ["Apply Clicks", s.totalClicks, null, "#e8a070"], ["Shares", s.totalShares, null, "#e8a070"],
+                    ["Active Users", s.activeUsers, `${(s.lifetimeUsers || 0).toLocaleString()} lifetime`, null, "Accounts that currently exist."],
+                    ["Visitors today", E ? E.dau : "…", E ? `${E.mau.toLocaleString()} this month` : null, "#7ecfb3", "Unique visitors today (MAU = last 30 days)."],
+                    ["MRR", revOk ? money(R.mrr) : "…", revOk ? `${R.activeSubs} active sub${R.activeSubs === 1 ? "" : "s"}` : null, "#e8a070", "Monthly recurring revenue from active subscriptions (your own test purchases excluded)."],
+                    ["Revenue to date", revOk ? money(R.totalRevenue) : "…", revOk && R.since ? `since ${R.since}` : null, "#e8a070", "Everything customers have paid, minus refunds (your own test purchases excluded)."],
+                    ["Applications", s.totalApplications, `${s.responseRate}% got a response`, "#7ecfb3"],
+                    ["Feed problems", H ? healthIssues.length : "…", H ? (healthHigh ? `${healthHigh} need fixing` : "nothing urgent") : null, H && healthHigh ? "#ff8a7a" : "#7ecfb3", "Job feeds that look broken right now — see Directory → Feed Health."],
                   ]} />
                   <TwoCol>
-                    <Panel title="Signups"><LineChart series={s.signupSeries} color="#c9a84c" /></Panel>
-                    <Panel title="Applications"><LineChart series={s.appSeries} color="#7ecfb3" /></Panel>
+                    <Panel title="Visitors"><LineChart series={E ? E.dauSeries : undefined} color="#7ecfb3" label="visitors" /></Panel>
+                    <Panel title="Signups"><LineChart series={s.signupSeries} color="#c9a84c" label="signups" /></Panel>
                   </TwoCol>
                   <TwoCol>
-                    <Panel title="Share methods"><BarList rows={s.shareMethods} empty="No shares yet." plain /></Panel>
-                    <Panel title="All events"><Events e={s.eventTotals} /></Panel>
+                    <Panel title="Revenue — last 30 days">{revOk ? <LineChart data={R.revenueSeries} color="#e8a070" money label="revenue" /> : <Muted>{rev.status === "error" ? "Couldn't reach Stripe." : rev.status === "ready" && R && !R.configured ? "Stripe isn't configured." : "Loading…"}</Muted>}</Panel>
+                    <Panel title="Applications"><LineChart series={s.appSeries} color="#7ecfb3" label="applications" /></Panel>
+                  </TwoCol>
+                  <TwoCol>
+                    <Panel title="Job feed health" action={<a href="/admin/feed-health" style={linkSm}>Open Feed Health →</a>}>
+                      <HealthSummary h={H} status={health.status} />
+                    </Panel>
+                    <Panel title="Top searches with no results" action={<button onClick={() => setTab("jobs")} style={{ ...linkSm, background: "none", border: "none", cursor: "pointer" }}>All search data →</button>}>
+                      <BarList rows={(s.zeroResultSearches || []).slice(0, 6)} empty="No zero-result searches recorded yet." color="linear-gradient(90deg,#e8613a,#c0703a)" plain />
+                    </Panel>
                   </TwoCol>
                 </>
               )}
 
-              {tab === "jobs" && (
-                <>
-                  <Kpis items={[["Job Views", s.totalViews, null, "#e8a070"], ["Apply Clicks", s.totalClicks, null, "#e8a070"], ["Saves", s.totalSaves, null, "#e8a070"], ["Shares", s.totalShares, null, "#e8a070"], ["Searches", s.totalSearches]]} />
-                  <Panel title="⚠ Searches that returned nothing — jobs users want that you don't have" accent>
-                    <BarList rows={s.zeroResultSearches} empty="No zero-result searches recorded yet." color="linear-gradient(90deg,#e8613a,#c0703a)" />
-                  </Panel>
-                  <TwoCol>
-                    <Panel title="Top searches"><BarList rows={s.topSearches} empty="No searches yet." plain /></Panel>
-                    <Panel title="Most-applied companies"><BarList rows={s.topAppliedCompanies} empty="No applications yet." plain /></Panel>
-                  </TwoCol>
-                  <TwoCol>
-                    <Panel title="Most-viewed jobs"><BarList rows={s.topViewed} empty="No job views yet." /></Panel>
-                    <Panel title="Most-clicked jobs"><BarList rows={s.topClicked} empty="No apply clicks yet." /></Panel>
-                  </TwoCol>
-                  <TwoCol>
-                    <Panel title="Most-saved jobs"><BarList rows={s.topSaved} empty="No saved jobs yet." /></Panel>
-                    <Panel title="Most-shared jobs"><BarList rows={s.topShared} empty="No shares yet." /></Panel>
-                  </TwoCol>
-                </>
-              )}
-
-              {tab === "newjobs" && (
-                <>
-                  {njStatus === "loading" && <Note>Loading new jobs…</Note>}
-                  {njStatus === "error" && <Note>Couldn't load new jobs.</Note>}
-                  {njStatus === "ready" && njobs && (
-                    <>
-                      <Kpis items={[
-                        ["Posted today", (njobs.counts && njobs.counts.today) || 0, null, "#7ecfb3", "Jobs whose posted date is today — either a real ATS date or the day our first-seen tracker first pulled the job."],
-                        ["Last 7 days", (njobs.counts && njobs.counts.week) || 0, null, "#c9a84c", "Jobs posted in the last 7 days."],
-                        [`Last ${njobs.windowDays || 30} days`, (njobs.counts && njobs.counts.dated) || 0, null, null, "All dated jobs currently on the board within the window, newest first."],
-                      ]} />
-                      <Panel title={`New & recent postings — newest first${njobs.total > 500 ? ` (showing 500 of ${njobs.total})` : ""}`}>
-                        <NewJobsList rows={njobs.jobs} />
-                      </Panel>
-                      <p style={{ fontSize: 11, color: "rgba(244,237,216,.4)", marginTop: 8, fontStyle: "italic", lineHeight: 1.5 }}>
-                        A “New find” tag means our first-seen tracker dated the job by when we first pulled it (its ATS gave no real post date). The rest show the real date from the company’s feed. Jobs with no date at all don’t appear until first-seen dates them — which begins after the tracker’s 24-hour baseline window.
-                      </p>
-                    </>
-                  )}
-                </>
-              )}
-
-              {tab === "applications" && (
-                <>
-                  <Kpis items={[
-                    ["Applications", s.totalApplications],
-                    ["Response Rate", `${s.responseRate}%`, null, "#7ecfb3"],
-                    ["Interview Rate", `${s.interviewRate}%`, null, "#7ecfb3"],
-                    ["Offer Rate", `${s.offerRate}%`, null, "#7ecfb3"],
-                  ]} />
-                  <TwoCol>
-                    <Panel title="Application status distribution"><BarList rows={s.statusDist} empty="No applications yet." plain /></Panel>
-                    <Panel title="Applications"><LineChart series={s.appSeries} color="#7ecfb3" /></Panel>
-                  </TwoCol>
-                  <Panel title="Premium vs Free — outcome rates"><TierCompare a={s.outcomeByTier.premium} b={s.outcomeByTier.free} /></Panel>
-                  <div style={{ marginTop: 16 }}><Panel title="Most-applied companies"><BarList rows={s.topAppliedCompanies} empty="No applications yet." plain /></Panel></div>
-                </>
-              )}
-
-              {tab === "users" && (
-                <>
-                  <Kpis items={[
-                    ["Active Users", s.activeUsers, null, null, "Accounts that currently exist — drops when someone deletes their account."], ["Lifetime Users", s.lifetimeUsers, "never decreases", "#e8a070", "The most accounts you’ve ever had. Tracks Active Users but never drops when someone deletes their account."], ["Free", s.freeUsers], ["Premium", s.premiumUsers, `${s.premiumPct}% of users`, "#7ecfb3"],
-                    ["Resumes Uploaded", s.resumesUploaded], ["Complete Profiles", s.completeProfiles],
-                  ]} />
-                  <Panel title="Signups"><LineChart series={s.signupSeries} color="#c9a84c" /></Panel>
-                  <TwoCol>
-                    <Panel title="Who's signing up"><BarList rows={(s.segmentSplit||[]).map((x)=>({label:SEGMENT_LABELS[x.key]||x.key,count:x.count}))} empty="No segment data yet." plain /></Panel>
-                    <Panel title="How they heard about us"><BarList rows={(s.heardSplit||[]).map((x)=>({label:HEARD_LABELS[x.key]||x.key,count:x.count}))} empty="No referral data yet." plain /></Panel>
-                  </TwoCol>
-                  <UserDirectory data={usersData} status={usersStatus} q={uq} setQ={setUq} sel={selUser} setSel={setSelUser} onChanged={() => setUsersStatus("idle")} />
-                </>
-              )}
-
-              {tab === "engagement" && (
+              {/* ───────────── AUDIENCE (users + engagement) ───────────── */}
+              {tab === "audience" && (
                 <>
                   {live && <LivePanel live={live} />}
-                  {engStatus === "loading" && <Note>Computing engagement…</Note>}
-                  {engStatus === "error" && <Note>Couldn't load engagement data.</Note>}
-                  {engStatus === "ready" && eng && (
+                  <SectionTitle>Users</SectionTitle>
+                  <Kpis items={[
+                    ["Active Users", s.activeUsers, null, null, "Accounts that currently exist — drops when someone deletes their account."],
+                    ["Lifetime Users", s.lifetimeUsers, "never decreases", "#e8a070", "The most accounts you’ve ever had."],
+                    ["Resumes Uploaded", s.resumesUploaded], ["Complete Profiles", s.completeProfiles],
+                  ]} />
+                  <TwoCol>
+                    <Panel title="Signups"><LineChart series={s.signupSeries} color="#c9a84c" label="signups" /></Panel>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+                      <Panel title="Who's signing up"><BarList rows={(s.segmentSplit || []).map((x) => ({ label: SEGMENT_LABELS[x.key] || x.key, count: x.count }))} empty="No segment data yet." plain share /></Panel>
+                      <Panel title="How they heard about us"><BarList rows={(s.heardSplit || []).map((x) => ({ label: HEARD_LABELS[x.key] || x.key, count: x.count }))} empty="No referral data yet." plain share /></Panel>
+                    </div>
+                  </TwoCol>
+
+                  <SectionTitle>Engagement</SectionTitle>
+                  {eng.status === "loading" && <Note>Computing engagement…</Note>}
+                  {eng.status === "error" && <Note>Couldn't load engagement data.</Note>}
+                  {E && (
                     <>
                       <Kpis items={[
-                        ["DAU (today)", eng.dau, null, null, "Daily Active Users — unique visitors on the site today."],
-                        ["Avg DAU", eng.avgDau, null, null, "Average Daily Active Users across the last 30 days."],
-                        ["WAU", eng.wau, null, null, "Weekly Active Users — unique visitors in the last 7 days."],
-                        ["MAU", eng.mau, null, null, "Monthly Active Users — unique visitors in the last 30 days."],
-                        ["Stickiness", `${eng.stickiness}%`, "DAU / MAU", "#7ecfb3", "How habitually people return: average DAU ÷ MAU. Higher means a larger share of your monthly users show up on a typical day."],
-                        ["Sessions / Visitor", eng.sessionsPerVisitor, null, null, "Average number of separate visit-days per unique visitor. Higher = people coming back repeatedly."],
-                        ["Avg Session", `${eng.avgSessionMin}m`, null, null, "Rough average minutes between a visitor’s first and last action within a day."],
-                        ["Signed-in (30d)", eng.signedInVisitors, null, "#c9a84c", "Distinct signed-in visitors in the last 30 days."],
-                        ["Guest (30d)", eng.guestVisitors, null, "#7f8fa0", "Distinct visitors in the last 30 days who were not signed in."],
-                        ["Viewed landing (30d)", eng.landingVisitors, null, "#7ecfb3", "Distinct visitors who saw the landing page in the last 30 days."],
-                        ["Viewed board (30d)", eng.boardVisitors, null, "#c9a84c", "Distinct visitors who reached the job board in the last 30 days."],
+                        ["DAU (today)", E.dau, null, null, "Daily Active Users — unique visitors on the site today."],
+                        ["Avg DAU", E.avgDau, null, null, "Average Daily Active Users across the last 30 days."],
+                        ["WAU", E.wau, null, null, "Weekly Active Users — unique visitors in the last 7 days."],
+                        ["MAU", E.mau, null, null, "Monthly Active Users — unique visitors in the last 30 days."],
+                        ["Stickiness", `${E.stickiness}%`, "DAU / MAU", "#7ecfb3", "Average DAU ÷ MAU — how habitually people return."],
+                        ["Sessions / Visitor", E.sessionsPerVisitor, null, null, "Average visit-days per unique visitor."],
+                        ["Avg Session", `${E.avgSessionMin}m`, null, null, "Rough minutes between a visitor’s first and last action within a day."],
                       ]} />
-                      <Panel title="Active visitors"><LineChart series={eng.dauSeries} color="#7ecfb3" /></Panel>
-                      <Panel title="Signed-in vs guest visitors"><VisitorChart series={eng.visitorSplit} /></Panel>
-                      <Panel title="Landing page vs job board"><VisitorChart series={eng.pageSplit} keys={["landing","board"]} labels={["Landing page","Job board"]} colors={["#7ecfb3","#c9a84c"]} /></Panel>
-                      <Panel title="Visitors by country"><BarList rows={(eng.topCountries||[]).map((c)=>({label:countryLabel(c.country),count:c.count}))} empty="No location data yet — new visits will populate this once the Cloudflare country header is flowing." plain /></Panel>
                       <TwoCol>
-                        <Panel title="New vs returning (last 30 days)">
-                          <NRChart data={eng.newReturning} />
-                          <div style={{ display: "flex", gap: 16, marginTop: 8, fontSize: 11 }}><span style={{ color: "#c9a84c" }}>■ New</span><span style={{ color: "#7ecfb3" }}>■ Returning</span></div>
-                        </Panel>
-                        <Panel title="Retention — % active N days after first visit"><BarList rows={eng.retention} empty="Not enough history yet." plain /></Panel>
+                        <Panel title="Active visitors"><LineChart series={E.dauSeries} color="#7ecfb3" label="visitors" /></Panel>
+                        <Panel title="Retention — % active N days after first visit"><BarList rows={E.retention} empty="Not enough history yet." plain /></Panel>
                       </TwoCol>
+                      <TwoCol>
+                        <Panel title="Signed-in vs guest"><VisitorChart series={E.visitorSplit} /></Panel>
+                        <Panel title="Landing page vs job board"><VisitorChart series={E.pageSplit} keys={["landing", "board"]} labels={["Landing page", "Job board"]} colors={["#7ecfb3", "#c9a84c"]} /></Panel>
+                      </TwoCol>
+                      <TwoCol>
+                        <Panel title="New vs returning — last 30 days"><NRChart data={E.newReturning} /></Panel>
+                        <Panel title="Visitors by country"><BarList rows={(E.topCountries || []).map((c) => ({ label: countryLabel(c.country), count: c.count }))} empty="No location data yet." plain share /></Panel>
+                      </TwoCol>
+                    </>
+                  )}
+
+                  <SectionTitle>User directory</SectionTitle>
+                  <UserDirectory data={users.data} status={users.status} q={uq} setQ={setUq} sel={selUser} setSel={setSelUser} onChanged={users.reload} />
+                </>
+              )}
+
+              {/* ───────────── JOBS (search, applications, new postings) ───────────── */}
+              {tab === "jobs" && (
+                <>
+                  <SubTabs value={jobsView} onChange={setJobsView} items={[["activity", "Search & job activity"], ["applications", "Applications"], ["new", "New postings"]]} />
+                  {jobsView === "activity" && (
+                    <>
+                      <Kpis items={[["Job Views", s.totalViews, null, "#e8a070"], ["Apply Clicks", s.totalClicks, null, "#e8a070"], ["Saves", s.totalSaves, null, "#e8a070"], ["Shares", s.totalShares, null, "#e8a070"], ["Searches", s.totalSearches]]} />
+                      <Panel title="⚠ Searches that returned nothing — jobs users want that you don't have" accent>
+                        <BarList rows={s.zeroResultSearches} empty="No zero-result searches recorded yet." color="linear-gradient(90deg,#e8613a,#c0703a)" plain />
+                      </Panel>
+                      <TwoCol>
+                        <Panel title="Top searches"><BarList rows={s.topSearches} empty="No searches yet." plain /></Panel>
+                        <Panel title="Most-applied companies"><BarList rows={s.topAppliedCompanies} empty="No applications yet." plain /></Panel>
+                      </TwoCol>
+                      <TwoCol>
+                        <Panel title="Most-viewed jobs"><BarList rows={s.topViewed} empty="No job views yet." /></Panel>
+                        <Panel title="Most-clicked jobs"><BarList rows={s.topClicked} empty="No apply clicks yet." /></Panel>
+                      </TwoCol>
+                      <TwoCol>
+                        <Panel title="Most-saved jobs"><BarList rows={s.topSaved} empty="No saved jobs yet." /></Panel>
+                        <Panel title="Most-shared jobs"><BarList rows={s.topShared} empty="No shares yet." /></Panel>
+                      </TwoCol>
+                      <TwoCol>
+                        <Panel title="Share methods"><BarList rows={s.shareMethods} empty="No shares yet." plain share /></Panel>
+                        <Panel title="All tracked events"><Events e={s.eventTotals} /></Panel>
+                      </TwoCol>
+                    </>
+                  )}
+                  {jobsView === "applications" && (
+                    <>
+                      <Kpis items={[
+                        ["Applications", s.totalApplications],
+                        ["Response Rate", `${s.responseRate}%`, null, "#7ecfb3"],
+                        ["Interview Rate", `${s.interviewRate}%`, null, "#7ecfb3"],
+                        ["Offer Rate", `${s.offerRate}%`, null, "#7ecfb3"],
+                      ]} />
+                      <Funnel total={s.totalApplications} rates={[["Responded", s.responseRate], ["Interviewed", s.interviewRate], ["Offer", s.offerRate]]} />
+                      <TwoCol>
+                        <Panel title="Status breakdown"><BarList rows={s.statusDist} empty="No applications yet." plain share /></Panel>
+                        <Panel title="Applications"><LineChart series={s.appSeries} color="#7ecfb3" label="applications" /></Panel>
+                      </TwoCol>
+                      <TwoCol>
+                        <Panel title="Premium vs Free — outcome rates"><TierCompare a={s.outcomeByTier.premium} b={s.outcomeByTier.free} /></Panel>
+                        <Panel title="Most-applied companies"><BarList rows={s.topAppliedCompanies} empty="No applications yet." plain /></Panel>
+                      </TwoCol>
+                    </>
+                  )}
+                  {jobsView === "new" && (
+                    <>
+                      {njobs.status === "loading" && <Note>Loading new jobs…</Note>}
+                      {njobs.status === "error" && <Note>Couldn't load new jobs.</Note>}
+                      {njobs.data && (
+                        <>
+                          <Kpis items={[
+                            ["Posted today", (njobs.data.counts && njobs.data.counts.today) || 0, null, "#7ecfb3", "Jobs whose posted date is today."],
+                            ["Last 7 days", (njobs.data.counts && njobs.data.counts.week) || 0, null, "#c9a84c"],
+                            [`Last ${njobs.data.windowDays || 30} days`, (njobs.data.counts && njobs.data.counts.dated) || 0, null, null],
+                          ]} />
+                          <Panel title={`New & recent postings — newest first${njobs.data.total > 500 ? ` (showing 500 of ${njobs.data.total})` : ""}`} action={<a href="/trends" style={linkSm}>Hiring Trends →</a>}>
+                            <NewJobsList rows={njobs.data.jobs} />
+                          </Panel>
+                          <Muted style={{ marginTop: 8 }}>“New find” = dated by when we first pulled it (its ATS gave no post date). The rest use the real date from the company’s feed.</Muted>
+                        </>
+                      )}
                     </>
                   )}
                 </>
               )}
 
+              {/* ───────────── REVENUE (Stripe + AI costs) ───────────── */}
               {tab === "revenue" && (
                 <>
-                  {revStatus === "loading" && <Note>Loading revenue from Stripe…</Note>}
-                  {revStatus === "error" && <Note>Couldn't load Stripe data. Make sure the <code>stripe</code> package is installed and <code>STRIPE_SECRET_KEY</code> is set.</Note>}
-                  {revStatus === "ready" && rev && !rev.configured && <Note>Stripe isn't configured — set <code>STRIPE_SECRET_KEY</code> to see revenue here.</Note>}
-                  {revStatus === "ready" && rev && rev.configured && (
+                  <SubTabs value={revView} onChange={setRevView} items={[["revenue", "Premium & revenue"], ["ai", "AI transactions"]]} />
+                  {revView === "revenue" && (
                     <>
-                      <Kpis items={[
-                        ["MRR", `$${rev.mrr.toLocaleString()}`], ["ARR", `$${rev.arr.toLocaleString()}`],
-                        ["Active Subs", rev.activeSubs, null, "#7ecfb3"], ["Total Revenue", `$${rev.totalRevenue.toLocaleString()}`],
-                        ["Revenue (30d)", `$${rev.revenue30.toLocaleString()}`], ["Lifetime Sales", rev.lifetimeCount],
-                        ["Churn (30d)", `${rev.churnPct}%`, `${rev.canceledSubs30} cancelled`, "#e8a070"],
-                      ]} money />
-                      <Panel title="Revenue (last 30 days)"><LineChart data={rev.revenueSeries} color="#7ecfb3" money /></Panel>
-                      <TwoCol>
-                        <Panel title="Plan mix"><BarList rows={rev.planCounts} empty="No active subscriptions." plain /></Panel>
-                        <Panel title="Subscriptions (last 30 days)"><Events e={{ "new": rev.newSubs30, "cancelled": rev.canceledSubs30 }} /></Panel>
-                      </TwoCol>
+                      {rev.status === "loading" && <Note>Loading revenue from Stripe…</Note>}
+                      {rev.status === "error" && <Note>Couldn't load Stripe data. Make sure <code>STRIPE_SECRET_KEY</code> is set.</Note>}
+                      {rev.status === "ready" && R && !R.configured && <Note>Stripe isn't configured — set <code>STRIPE_SECRET_KEY</code> to see revenue here.</Note>}
+                      {revOk && (
+                        <>
+                          <Kpis items={[
+                            ["Revenue to date", money(R.totalRevenue), R.since ? `since ${R.since}` : "all paid charges", "#e8a070", "Everything customers have paid, minus refunds."],
+                            ["Revenue (30d)", money(R.revenue30), null, "#e8a070"],
+                            ["MRR", money(R.mrr), `${R.activeSubs} active sub${R.activeSubs === 1 ? "" : "s"}`, null, "Monthly recurring revenue: what active subscriptions bring in per month (annual plans ÷ 12)."],
+                            ["ARR", money(R.arr), "MRR × 12", null, "Annual run rate — MRR × 12. One $7.99/month subscriber = $95.88 ARR."],
+                            ["Lifetime Sales", R.lifetimeCount, "one-time purchases", "#7ecfb3"],
+                            ["Churn (30d)", `${R.churnPct}%`, `${R.canceledSubs30} cancelled`, "#e8a070"],
+                          ]} />
+                          {R.excludedCount > 0 && <Muted style={{ marginTop: -8, marginBottom: 14 }}>Excluding {R.excludedCount} test charge{R.excludedCount === 1 ? "" : "s"}/subscription{R.excludedCount === 1 ? "" : "s"} from {R.excludedEmails.join(", ")}.</Muted>}
+                          <TwoCol>
+                            <Panel title="Revenue — last 30 days"><LineChart data={R.revenueSeries} color="#e8a070" money label="revenue" /></Panel>
+                            <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+                              <Panel title="Plan mix"><BarList rows={R.planCounts} empty="No active subscriptions." plain share /></Panel>
+                              <Panel title="Subscriptions — last 30 days"><Events e={{ "new": R.newSubs30, "cancelled": R.canceledSubs30 }} /></Panel>
+                            </div>
+                          </TwoCol>
+                        </>
+                      )}
                     </>
                   )}
+                  {revView === "ai" && <AiTransactionsPanel data={aitx.data} status={aitx.status === "idle" ? "loading" : aitx.status} />}
                 </>
               )}
 
-              {tab === "aitx" && <AiTransactionsPanel data={aitx} status={aitxStatus} />}
+              {/* ───────────── DIRECTORY (studios + feeds) ───────────── */}
+              {tab === "directory" && (
+                <>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(240px,1fr))", gap: 12, marginBottom: 16 }}>
+                    <ToolCard href="/admin/companies" title="Company Editor" text="Add, edit and remove studios, offices, tiers and job feeds." />
+                    <ToolCard href="/admin/feed-health" title="Feed Health" text={H ? `${healthIssues.length} open problem${healthIssues.length === 1 ? "" : "s"} · ${(H.feeds || []).length} feeds tracked` : "Which job feeds look broken right now."} accent={healthHigh > 0} />
+                    <ToolCard href="/admin/ats-detect" title="ATS Detector" text="Scan careers pages to find each studio's job system and slug." />
+                    <ToolCard href="/verify" title="Verify a slug" text="Test any platform + slug live before adding it." />
+                    <ToolCard href="/trends" title="Hiring Trends" text="The public page of which studios are hiring the most." />
+                  </div>
+                  <Panel title="Job feed health" action={<a href="/admin/feed-health" style={linkSm}>Open Feed Health →</a>}><HealthSummary h={H} status={health.status} full /></Panel>
+                </>
+              )}
 
+              {/* ───────────── TOOLS ───────────── */}
               {tab === "tools" && (
                 <>
                   <DigestTogglePanel />
@@ -336,14 +324,102 @@ export default function Admin() {
               )}
 
               <div style={{ fontSize: 10.5, color: "rgba(244,237,216,.3)", marginTop: 18, lineHeight: 1.6 }}>
-                Generated {new Date(s.generatedAt).toLocaleString()} · all computed natively from your Supabase data. Traffic via PostHog; engagement computed from your own Supabase events.
+                Generated {new Date(s.generatedAt).toLocaleString()} · computed from your Supabase data; revenue live from Stripe.
               </div>
-            </>
+            </div>
           )}
         </div>
       </div>
     </>
   );
+}
+
+const linkSm = { color: GOLD, fontSize: 11.5, textDecoration: "none", fontFamily: "'Cinzel',serif", fontWeight: 600 };
+function Muted({ children, style }) { return <div style={{ color: "rgba(244,237,216,.45)", fontSize: 12, fontStyle: "italic", ...(style || {}) }}>{children}</div>; }
+function SectionTitle({ children }) {
+  return <div style={{ display: "flex", alignItems: "center", gap: 10, margin: "26px 0 12px" }}>
+    <div style={{ fontFamily: "'Cinzel',serif", fontSize: 13, fontWeight: 800, letterSpacing: 1.2, textTransform: "uppercase", color: "#f0d080" }}>{children}</div>
+    <div style={{ flex: 1, height: 1, background: "linear-gradient(90deg,rgba(201,168,76,.35),transparent)" }} />
+  </div>;
+}
+function SubTabs({ value, onChange, items }) {
+  return <div style={{ display: "inline-flex", gap: 4, padding: 4, marginBottom: 16, background: "rgba(201,168,76,.05)", border: "1px solid rgba(201,168,76,.14)", borderRadius: 12, flexWrap: "wrap" }}>
+    {items.map(([id, label]) => <button key={id} onClick={() => onChange(id)} style={{ background: value === id ? "linear-gradient(135deg,rgba(201,168,76,.28),rgba(232,97,58,.18))" : "transparent", border: "none", color: value === id ? "#f0d080" : "rgba(244,237,216,.55)", borderRadius: 9, padding: "7px 14px", fontSize: 12, fontFamily: "'Cinzel',serif", fontWeight: 700, cursor: "pointer" }}>{label}</button>)}
+  </div>;
+}
+function ToolCard({ href, title, text, accent }) {
+  return <a href={href} style={{ display: "block", textDecoration: "none", background: accent ? "rgba(232,97,58,.08)" : "rgba(16,10,22,.55)", border: `1px solid ${accent ? "rgba(232,97,58,.4)" : "rgba(201,168,76,.16)"}`, borderRadius: 14, padding: "16px 18px", transition: "border-color .15s, transform .15s" }}
+    onMouseEnter={(e) => { e.currentTarget.style.borderColor = "rgba(201,168,76,.5)"; }} onMouseLeave={(e) => { e.currentTarget.style.borderColor = accent ? "rgba(232,97,58,.4)" : "rgba(201,168,76,.16)"; }}>
+    <div style={{ fontFamily: "'Cinzel',serif", fontWeight: 800, fontSize: 14, color: "#f0d080", marginBottom: 6 }}>{title} <span style={{ color: "rgba(201,168,76,.6)" }}>→</span></div>
+    <div style={{ fontSize: 12.5, color: "rgba(244,237,216,.6)", lineHeight: 1.5 }}>{text}</div>
+  </a>;
+}
+// Live visitors, front and centre on Overview.
+function LiveHero({ live, eng }) {
+  const L = (live && live.live) || {}, V = (live && live.visits) || {};
+  const tl = (live && live.timeline) || [];
+  return <div style={{ display: "grid", gridTemplateColumns: "minmax(220px,300px) 1fr", gap: 14, marginBottom: 16, alignItems: "stretch" }} className="mq-live">
+    <style>{`@media (max-width:720px){.mq-live{grid-template-columns:1fr !important}}`}</style>
+    <div style={{ position: "relative", overflow: "hidden", background: "radial-gradient(260px 160px at 20% 0%, rgba(74,222,128,.14), transparent), rgba(16,10,22,.6)", border: "1px solid rgba(126,207,179,.4)", borderRadius: 16, padding: "18px 20px" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+        <span style={{ width: 10, height: 10, borderRadius: "50%", background: "#4ade80", boxShadow: "0 0 10px #4ade80", animation: "pnew 1.3s ease-in-out infinite" }} />
+        <span style={{ fontSize: 10.5, color: "rgba(244,237,216,.6)", textTransform: "uppercase", letterSpacing: 1, fontFamily: "'Cinzel',serif" }}>On the site now</span>
+      </div>
+      <div style={{ fontSize: 54, fontWeight: 800, color: "#f4edd8", fontFamily: "'Cinzel',serif", lineHeight: 1 }}>{live ? (L.now || 0) : "…"}</div>
+      <div style={{ fontSize: 12, color: "rgba(244,237,216,.55)", marginTop: 8 }}>{L.signedIn || 0} signed-in · {L.guest || 0} guest{L.bots ? ` · ${L.bots} bot` : ""}</div>
+      <div style={{ display: "flex", gap: 18, marginTop: 14, paddingTop: 12, borderTop: "1px solid rgba(126,207,179,.15)" }}>
+        <MiniStat label="Visits today" value={V.today || 0} />
+        <MiniStat label="This month" value={V.month || 0} />
+        <MiniStat label="Visitors (30d)" value={eng ? eng.mau : "…"} />
+      </div>
+    </div>
+    <div style={{ background: "rgba(16,10,22,.5)", border: "1px solid rgba(201,168,76,.14)", borderRadius: 16, padding: "14px 16px" }}>
+      <div style={{ fontSize: 12, color: "#f0d080", fontFamily: "'Cinzel',serif", fontWeight: 700, letterSpacing: .4, marginBottom: 10 }}>Visits — last 14 days</div>
+      <IdentityBars rows={tl} />
+    </div>
+  </div>;
+}
+function MiniStat({ label, value }) {
+  return <div><div style={{ fontSize: 20, fontWeight: 800, color: "#f0d080", fontFamily: "'Cinzel',serif", lineHeight: 1 }}>{typeof value === "number" ? value.toLocaleString() : value}</div><div style={{ fontSize: 10, color: "rgba(244,237,216,.45)", marginTop: 4, textTransform: "uppercase", letterSpacing: .6 }}>{label}</div></div>;
+}
+function HealthSummary({ h, status, full }) {
+  if (!h) return <Muted>{status === "error" ? "Couldn't load feed health." : "Loading…"}</Muted>;
+  const issues = h.issues || [];
+  const sev = { high: ["#ff8a7a", "Needs fixing"], medium: ["#f0d080", "Worth a look"], low: ["#a8c8e0", "FYI"] };
+  const counts = { high: 0, medium: 0, low: 0 }; issues.forEach((i) => { counts[i.sev] = (counts[i.sev] || 0) + 1; });
+  const feeds = h.feeds || [];
+  const jobs = feeds.reduce((a, f) => a + (f.jobs || 0), 0);
+  return <div>
+    <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 12 }}>
+      {Object.entries(sev).map(([k, [c, l]]) => <span key={k} style={{ background: "rgba(244,237,216,.04)", border: `1px solid ${counts[k] ? c : "rgba(244,237,216,.12)"}`, color: counts[k] ? c : "rgba(244,237,216,.45)", borderRadius: 20, padding: "4px 11px", fontSize: 12, fontWeight: 700 }}>{counts[k]} {l}</span>)}
+      <span style={{ fontSize: 12, color: "rgba(244,237,216,.5)", alignSelf: "center" }}>{feeds.length} feeds · {jobs.toLocaleString()} jobs · last refresh {h.lastBuild ? ago(h.lastBuild.at) : "never"}</span>
+    </div>
+    {issues.length === 0 ? <div style={{ color: "#7ecfb3", fontSize: 13 }}>All feeds look healthy.</div> :
+      <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+        {issues.slice(0, full ? 50 : 5).map((i) => <div key={i.id} style={{ display: "flex", gap: 10, alignItems: "baseline", fontSize: 12.5 }}>
+          <span style={{ width: 8, height: 8, borderRadius: "50%", background: sev[i.sev][0], flexShrink: 0, transform: "translateY(-1px)" }} />
+          <span style={{ fontWeight: 700 }}>{i.studio || (i.studios || []).join(", ")}</span>
+          <span style={{ color: "rgba(244,237,216,.55)" }}>{i.label} — {i.detail}</span>
+        </div>)}
+        {!full && issues.length > 5 && <Muted>…and {issues.length - 5} more</Muted>}
+      </div>}
+  </div>;
+}
+// Applications → responded → interviewed → offer, as a narrowing funnel.
+function Funnel({ total, rates }) {
+  const steps = [["Applied", 100, total], ...rates.map(([l, r]) => [l, r, Math.round((total || 0) * r / 100)])];
+  const colors = ["#c9a84c", "#e8a070", "#7ecfb3", "#4ade80"];
+  return <Panel title="Application funnel">
+    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      {steps.map(([l, pct, n], i) => <div key={l} style={{ display: "flex", alignItems: "center", gap: 12 }}>
+        <div style={{ width: 92, fontSize: 12, color: "rgba(244,237,216,.7)", textAlign: "right" }}>{l}</div>
+        <div style={{ flex: 1, height: 26, background: "rgba(244,237,216,.04)", borderRadius: 8, overflow: "hidden" }}>
+          <div style={{ width: `${Math.max(2, pct)}%`, height: "100%", background: `linear-gradient(90deg, ${colors[i]}cc, ${colors[i]}66)`, borderRadius: 8, display: "flex", alignItems: "center", paddingLeft: 10, boxSizing: "border-box", fontSize: 12, fontWeight: 800, color: "#0a0608", whiteSpace: "nowrap", transition: "width .6s ease" }}>{pct}%</div>
+        </div>
+        <div style={{ width: 54, fontSize: 12.5, color: colors[i], fontWeight: 800 }}>{(n || 0).toLocaleString()}</div>
+      </div>)}
+    </div>
+  </Panel>;
 }
 
 function AiTransactionsPanel({ data, status }) {
@@ -465,29 +541,6 @@ function AdminLogin() {
 function TwoCol({ children }) {
   return <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(320px,1fr))", gap: 16, marginBottom: 16 }}>{children}</div>;
 }
-function KpiBox({ label, value, sub, accent, tip }) {
-  const [show, setShow] = useState(false);
-  return (
-    <div style={{ position: "relative", background: "rgba(16,10,22,.6)", border: "1px solid rgba(201,168,76,.16)", borderRadius: 12, padding: "16px 18px" }}
-      onMouseEnter={() => setShow(true)} onMouseLeave={() => setShow(false)}>
-      <div style={{ fontSize: 10.5, color: "rgba(244,237,216,.5)", textTransform: "uppercase", letterSpacing: .6, fontFamily: "'Cinzel',serif", marginBottom: 8, display: "flex", alignItems: "center", gap: 5 }}>
-        {label}{tip && <span style={{ fontSize: 11, opacity: .55, cursor: "help", border: "1px solid rgba(244,237,216,.3)", borderRadius: "50%", width: 13, height: 13, display: "inline-flex", alignItems: "center", justifyContent: "center", lineHeight: 1 }}>i</span>}
-      </div>
-      <div style={{ fontSize: 28, fontWeight: 800, color: accent || "#c9a84c", fontFamily: "'Cinzel',serif", lineHeight: 1 }}>{(value ?? 0).toLocaleString()}</div>
-      {sub && <div style={{ fontSize: 11, color: "rgba(244,237,216,.4)", marginTop: 6 }}>{sub}</div>}
-      {tip && show && (
-        <div style={{ position: "absolute", bottom: "100%", left: 10, right: 10, marginBottom: 6, background: "#140e0a", border: "1px solid rgba(201,168,76,.4)", borderRadius: 8, padding: "8px 11px", fontSize: 11, color: "rgba(244,237,216,.88)", lineHeight: 1.45, zIndex: 10, boxShadow: "0 8px 24px rgba(0,0,0,.55)" }}>{tip}</div>
-      )}
-    </div>
-  );
-}
-function Kpis({ items }) {
-  return (
-    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(150px,1fr))", gap: 12, marginBottom: 20 }}>
-      {items.map((it, i) => <KpiBox key={i} label={it[0]} value={it[1]} sub={it[2]} accent={it[3]} tip={it[4]} />)}
-    </div>
-  );
-}
 // Pause / resume the weekly digest emails (writes a server flag the digest cron checks).
 function DigestTogglePanel() {
   const [off, setOff] = useState(null); // null = loading
@@ -523,14 +576,6 @@ function DigestTogglePanel() {
         </button>
       </div>
     </Panel>
-  );
-}
-function Panel({ title, children, accent }) {
-  return (
-    <div style={{ background: "rgba(16,10,22,.5)", border: `1px solid ${accent ? "rgba(232,97,58,.3)" : "rgba(201,168,76,.14)"}`, borderRadius: 14, padding: "16px 18px", marginBottom: accent ? 16 : 0 }}>
-      <div style={{ fontSize: 12, color: accent ? "#e8a070" : "#f0d080", fontFamily: "'Cinzel',serif", fontWeight: 700, letterSpacing: .4, marginBottom: 14 }}>{title}</div>
-      {children}
-    </div>
   );
 }
 function Stat({ label, value, sub, color }) {
@@ -651,28 +696,6 @@ function TierCompare({ a, b }) {
     </div>
   );
 }
-function NRChart({ data }) {
-  const W = 460, H = 150, pad = 6;
-  const max = Math.max(1, ...data.map(d => d.new + d.returning));
-  const bw = (W - pad * 2) / (data.length || 1);
-  const scale = (H - pad * 2 - 14);
-  return (
-    <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: "auto", display: "block" }}>
-      {data.map((d, i) => {
-        const x = pad + i * bw;
-        const rh = (d.returning / max) * scale;
-        const nh = (d.new / max) * scale;
-        return (
-          <g key={i}>
-            <rect x={x + 0.5} y={H - pad - rh} width={Math.max(0.5, bw - 1)} height={rh} fill="#7ecfb3" opacity="0.85" />
-            <rect x={x + 0.5} y={H - pad - rh - nh} width={Math.max(0.5, bw - 1)} height={nh} fill="#c9a84c" opacity="0.85" />
-          </g>
-        );
-      })}
-      <text x={pad} y={12} fill="rgba(244,237,216,.4)" fontSize="10">max {max}/day</text>
-    </svg>
-  );
-}
 function Events({ e }) {
   const keys = Object.keys(e || {});
   if (keys.length === 0) return <div style={{ color: "rgba(244,237,216,.4)", fontSize: 12, fontStyle: "italic" }}>No events recorded yet.</div>;
@@ -684,125 +707,7 @@ function Events({ e }) {
     </div>
   );
 }
-function LineChart({ data, series, color = "#c9a84c", money }) {
-  // Accepts a plain array (data) OR a ranged object (series = {weekly,monthly,annually,lifetime}).
-  const ranged = series && typeof series === "object" && !Array.isArray(series);
-  const [range, setRange] = useState("monthly");
-  const pts0 = ranged ? (series[range] || series.monthly || []) : (data || []);
-  const [hi, setHi] = useState(null);
-  const W = 460, H = 150, pad = 6;
-  const vals = pts0.map(d => d.count);
-  const max = Math.max(1, ...vals);
-  const n = pts0.length || 1;
-  const x = (i) => pad + (i / (n - 1 || 1)) * (W - pad * 2);
-  const y = (v) => H - pad - (v / max) * (H - pad * 2 - 14);
-  const pts = pts0.map((d, i) => `${x(i)},${y(d.count)}`).join(" ");
-  const area = `${pad},${H - pad} ${pts} ${x(n - 1)},${H - pad}`;
-  const fmt = (v) => money ? `$${(v || 0).toLocaleString()}` : (v || 0).toLocaleString();
-  const onMove = (e) => {
-    const r = e.currentTarget.getBoundingClientRect();
-    const rx = ((e.clientX - r.left) / r.width) * W;
-    let idx = Math.round(((rx - pad) / (W - pad * 2)) * (n - 1));
-    idx = Math.max(0, Math.min(n - 1, idx));
-    setHi({ idx, mx: e.clientX - r.left });
-  };
-  const tabs = [["weekly", "1W"], ["monthly", "1M"], ["annually", "1Y"], ["lifetime", "All"]];
-  const p = hi && pts0[hi.idx];
-  return (
-    <div style={{ position: "relative" }}>
-      <div style={{ position: "relative" }} onMouseMove={onMove} onMouseLeave={() => setHi(null)}>
-        <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: "auto", display: "block" }}>
-          <polygon points={area} fill={color} opacity="0.08" />
-          <polyline points={pts} fill="none" stroke={color} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
-          <text x={pad} y={12} fill="rgba(244,237,216,.4)" fontSize="10">max {fmt(max)}</text>
-          <text x={pad} y={H - 1} fill="rgba(244,237,216,.35)" fontSize="9">{pts0[0] && (pts0[0].date || "").slice(5)}</text>
-          <text x={W - pad} y={H - 1} fill="rgba(244,237,216,.35)" fontSize="9" textAnchor="end">{pts0[n - 1] && (pts0[n - 1].date || "").slice(5)}</text>
-          {p && <line x1={x(hi.idx)} y1={pad} x2={x(hi.idx)} y2={H - pad} stroke="rgba(244,237,216,.2)" strokeWidth="1" />}
-          {p && <circle cx={x(hi.idx)} cy={y(p.count)} r="3.5" fill={color} stroke="#0a0608" strokeWidth="1.5" />}
-        </svg>
-        {p && (
-          <div style={{ position: "absolute", left: `${Math.min(Math.max((x(hi.idx) / W) * 100, 8), 92)}%`, top: 0, transform: "translateX(-50%)", pointerEvents: "none", background: "#140e0a", border: "1px solid rgba(201,168,76,.4)", borderRadius: 8, padding: "5px 10px", fontSize: 11.5, color: "#f4edd8", whiteSpace: "nowrap", boxShadow: "0 6px 20px rgba(0,0,0,.55)", zIndex: 5 }}>
-            <div style={{ color: "rgba(244,237,216,.5)", fontSize: 10 }}>{p.date}</div>
-            <div style={{ fontWeight: 800, color }}>{fmt(p.count)}</div>
-          </div>
-        )}
-      </div>
-      {ranged && (
-        <div style={{ display: "flex", gap: 4, marginTop: 8, justifyContent: "center" }}>
-          {tabs.map(([k, lbl]) => (
-            <button key={k} onClick={() => { setRange(k); setHi(null); }} style={{ background: range === k ? "rgba(201,168,76,.2)" : "transparent", border: "1px solid rgba(201,168,76,.2)", color: range === k ? "#f0d080" : "rgba(244,237,216,.5)", borderRadius: 7, padding: "3px 12px", fontSize: 11, cursor: "pointer", fontFamily: "'Cinzel',serif", fontWeight: range === k ? 700 : 400 }}>{lbl}</button>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-function VisitorChart({ series, keys, labels, colors }) {
-  const K = keys || ["authed", "guest"]; const L = labels || ["Signed-in", "Guest"]; const C = colors || ["#c9a84c", "#7f8fa0"];
-  const [range, setRange] = useState("monthly");
-  const pts0 = (series && series[range]) || (series && series.monthly) || [];
-  const [hi, setHi] = useState(null);
-  const W = 460, H = 150, pad = 6;
-  const max = Math.max(1, ...pts0.map(d => Math.max(d[K[0]] || 0, d[K[1]] || 0)));
-  const n = pts0.length || 1;
-  const x = (i) => pad + (i / (n - 1 || 1)) * (W - pad * 2);
-  const y = (v) => H - pad - (v / max) * (H - pad * 2 - 14);
-  const line = (key) => pts0.map((d, i) => `${x(i)},${y(d[key] || 0)}`).join(" ");
-  const onMove = (e) => { const r = e.currentTarget.getBoundingClientRect(); const rx = ((e.clientX - r.left) / r.width) * W; let idx = Math.round(((rx - pad) / (W - pad * 2)) * (n - 1)); idx = Math.max(0, Math.min(n - 1, idx)); setHi({ idx }); };
-  const p = hi && pts0[hi.idx];
-  return (
-    <div style={{ position: "relative" }}>
-      <div style={{ display: "flex", gap: 16, justifyContent: "center", marginBottom: 6, fontSize: 11, fontFamily: "'Cinzel',serif" }}>
-        <span style={{ color: C[0] }}>&#9679; {L[0]}</span><span style={{ color: C[1] }}>&#9679; {L[1]}</span>
-      </div>
-      <div style={{ position: "relative" }} onMouseMove={onMove} onMouseLeave={() => setHi(null)}>
-        <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: "auto", display: "block" }}>
-          <polyline points={line(K[1])} fill="none" stroke={C[1]} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
-          <polyline points={line(K[0])} fill="none" stroke={C[0]} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
-          <text x={pad} y={12} fill="rgba(244,237,216,.4)" fontSize="10">max {max}</text>
-          {p && <line x1={x(hi.idx)} y1={pad} x2={x(hi.idx)} y2={H - pad} stroke="rgba(244,237,216,.2)" strokeWidth="1" />}
-          {p && <circle cx={x(hi.idx)} cy={y(p[K[0]] || 0)} r="3.5" fill={C[0]} stroke="#0a0608" strokeWidth="1.5" />}
-          {p && <circle cx={x(hi.idx)} cy={y(p[K[1]] || 0)} r="3.5" fill={C[1]} stroke="#0a0608" strokeWidth="1.5" />}
-        </svg>
-        {p && (
-          <div style={{ position: "absolute", left: `${Math.min(Math.max((x(hi.idx) / W) * 100, 8), 92)}%`, top: 0, transform: "translateX(-50%)", pointerEvents: "none", background: "#140e0a", border: "1px solid rgba(201,168,76,.4)", borderRadius: 8, padding: "6px 10px", fontSize: 11, color: "#f4edd8", whiteSpace: "nowrap", zIndex: 5, boxShadow: "0 6px 20px rgba(0,0,0,.55)" }}>
-            <div style={{ color: "rgba(244,237,216,.5)", fontSize: 10 }}>{p.date}</div>
-            <div style={{ color: C[0] }}>{L[0]}: {p[K[0]] || 0}</div>
-            <div style={{ color: C[1] }}>{L[1]}: {p[K[1]] || 0}</div>
-          </div>
-        )}
-      </div>
-      <div style={{ display: "flex", gap: 4, marginTop: 8, justifyContent: "center" }}>
-        {[["weekly", "1W"], ["monthly", "1M"], ["annually", "1Y"], ["lifetime", "All"]].map(([k, lbl]) => (
-          <button key={k} onClick={() => { setRange(k); setHi(null); }} style={{ background: range === k ? "rgba(201,168,76,.2)" : "transparent", border: "1px solid rgba(201,168,76,.2)", color: range === k ? "#f0d080" : "rgba(244,237,216,.5)", borderRadius: 7, padding: "3px 12px", fontSize: 11, cursor: "pointer", fontFamily: "'Cinzel',serif", fontWeight: range === k ? 700 : 400 }}>{lbl}</button>
-        ))}
-      </div>
-    </div>
-  );
-}
 
-function BarList({ rows, empty, color = "linear-gradient(90deg,#c9a84c,#e8613a)", plain }) {
-  if (!rows || rows.length === 0) return <div style={{ color: "rgba(244,237,216,.4)", fontSize: 12, fontStyle: "italic" }}>{empty}</div>;
-  const max = Math.max(1, ...rows.map(r => r.count));
-  return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>
-      {rows.map((r, i) => {
-        const name = plain ? r.label : (r.label || "").split("|").slice(0, 2).join(" · ");
-        return (
-          <div key={i}>
-            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5, color: "rgba(244,237,216,.75)", marginBottom: 3 }}>
-              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "82%" }}>{name}</span>
-              <b style={{ color: "#c9a84c" }}>{r.count}</b>
-            </div>
-            <div style={{ height: 5, borderRadius: 3, background: "rgba(244,237,216,.08)", overflow: "hidden" }}>
-              <div style={{ height: "100%", width: `${(r.count / max) * 100}%`, background: color, borderRadius: 3 }} />
-            </div>
-          </div>
-        );
-      })}
-    </div>
-  );
-}
 
 function tierBadge(tier) {
   const t = String(tier || "basic").toLowerCase();
@@ -1271,5 +1176,259 @@ function StudentCodePanel() {
         {editingCode && <span style={{ fontSize: 11, color: "rgba(244,237,216,.45)" }}>Editing <strong style={{ color: "#f0d080" }}>{editingCode}</strong> — changing the Code field renames it.</span>}
       </div>
     </Panel>
+  );
+}
+
+// ───────────── Shared visual building blocks ─────────────
+function KpiBox({ label, value, sub, accent, tip }) {
+  const [show, setShow] = useState(false);
+  const c = accent || "#c9a84c";
+  return (
+    <div style={{ position: "relative", background: `linear-gradient(180deg, ${c}14, rgba(16,10,22,.6) 55%)`, border: "1px solid rgba(201,168,76,.16)", borderRadius: 14, padding: "15px 17px 14px", overflow: "visible", transition: "border-color .15s, transform .15s" }}
+      onMouseEnter={(e) => { setShow(true); e.currentTarget.style.borderColor = `${c}66`; }} onMouseLeave={(e) => { setShow(false); e.currentTarget.style.borderColor = "rgba(201,168,76,.16)"; }}>
+      <div style={{ position: "absolute", top: 0, left: 14, right: 14, height: 2, borderRadius: 2, background: `linear-gradient(90deg, transparent, ${c}, transparent)`, opacity: .7 }} />
+      <div style={{ fontSize: 10.5, color: "rgba(244,237,216,.55)", textTransform: "uppercase", letterSpacing: .7, fontFamily: "'Cinzel',serif", marginBottom: 9, display: "flex", alignItems: "center", gap: 5 }}>
+        {label}{tip && <span style={{ fontSize: 9, opacity: .6, cursor: "help", border: "1px solid rgba(244,237,216,.35)", borderRadius: "50%", width: 13, height: 13, display: "inline-flex", alignItems: "center", justifyContent: "center", lineHeight: 1, fontFamily: "system-ui" }}>i</span>}
+      </div>
+      <div style={{ fontSize: 28, fontWeight: 800, color: c, fontFamily: "'Cinzel',serif", lineHeight: 1, textShadow: `0 0 18px ${c}33` }}>{typeof value === "number" ? value.toLocaleString() : (value ?? 0)}</div>
+      {sub && <div style={{ fontSize: 11, color: "rgba(244,237,216,.45)", marginTop: 7 }}>{sub}</div>}
+      {tip && show && (
+        <div style={{ position: "absolute", bottom: "100%", left: 10, right: 10, marginBottom: 6, background: "#140e0a", border: "1px solid rgba(201,168,76,.4)", borderRadius: 8, padding: "8px 11px", fontSize: 11, color: "rgba(244,237,216,.88)", lineHeight: 1.45, zIndex: 10, boxShadow: "0 8px 24px rgba(0,0,0,.55)", textTransform: "none", letterSpacing: 0 }}>{tip}</div>
+      )}
+    </div>
+  );
+}
+function Kpis({ items }) {
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(160px,1fr))", gap: 12, marginBottom: 16 }}>
+      {items.map((it, i) => <KpiBox key={i} label={it[0]} value={it[1]} sub={it[2]} accent={it[3]} tip={it[4]} />)}
+    </div>
+  );
+}
+function Panel({ title, children, accent, action }) {
+  return (
+    <div style={{ background: "linear-gradient(180deg, rgba(24,15,30,.62), rgba(12,8,16,.55))", border: `1px solid ${accent ? "rgba(232,97,58,.32)" : "rgba(201,168,76,.14)"}`, borderRadius: 16, padding: "16px 18px", marginBottom: accent ? 16 : 0, boxShadow: "0 10px 30px rgba(0,0,0,.25)", minWidth: 0 }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 14 }}>
+        <div style={{ fontSize: 12.5, color: accent ? "#e8a070" : "#f0d080", fontFamily: "'Cinzel',serif", fontWeight: 700, letterSpacing: .4 }}>{title}</div>
+        {action}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+// Rounds a max up to a tidy axis value (1, 2, 2.5, 5 × 10^n).
+function niceMax(v) {
+  if (!(v > 0)) return 1;
+  const p = Math.pow(10, Math.floor(Math.log10(v)));
+  for (const m of [1, 2, 2.5, 5, 10]) if (m * p >= v) return m * p;
+  return 10 * p;
+}
+const short = (v, money) => {
+  const n = Number(v) || 0, pre = money ? "$" : "";
+  if (Math.abs(n) >= 1e6) return `${pre}${+(n / 1e6).toFixed(1)}M`;
+  if (Math.abs(n) >= 1e3) return `${pre}${+(n / 1e3).toFixed(1)}k`;
+  return `${pre}${+n.toFixed(money && n % 1 ? 2 : 0)}`;
+};
+const dateLbl = (s) => {
+  if (!s) return "";
+  if (/^\d{4}-\d{2}$/.test(s)) { try { return new Date(s + "-01T12:00:00").toLocaleDateString("en-US", { month: "short", year: "2-digit" }); } catch { return s; } }
+  try { return new Date(s + "T12:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric" }); } catch { return s; }
+};
+const CW = 520, CH = 190, PL = 38, PR = 10, PT = 12, PB = 24;
+
+// Gridlines, y-axis labels and a few x-axis dates, shared by every time chart.
+function Axes({ max, pts, money }) {
+  const n = pts.length;
+  const xs = (i) => PL + (i / (n - 1 || 1)) * (CW - PL - PR);
+  const ticks = [0, .5, 1];
+  const xIdx = n <= 1 ? [0] : n <= 8 ? pts.map((_, i) => i) : [0, Math.round((n - 1) / 3), Math.round(2 * (n - 1) / 3), n - 1];
+  return <g>
+    {ticks.map((t) => { const y = PT + (1 - t) * (CH - PT - PB); return <g key={t}>
+      <line x1={PL} x2={CW - PR} y1={y} y2={y} stroke="rgba(244,237,216,.07)" strokeDasharray={t === 0 ? "" : "3 4"} />
+      <text x={PL - 6} y={y + 3} fill="rgba(244,237,216,.38)" fontSize="9.5" textAnchor="end">{short(max * t, money)}</text>
+    </g>; })}
+    {xIdx.map((i) => <text key={i} x={xs(i)} y={CH - 6} fill="rgba(244,237,216,.38)" fontSize="9.5" textAnchor={i === 0 ? "start" : i === n - 1 ? "end" : "middle"}>{dateLbl(pts[i] && pts[i].date)}</text>)}
+  </g>;
+}
+function RangeTabs({ range, setRange }) {
+  return <div style={{ display: "inline-flex", gap: 2, padding: 2, background: "rgba(244,237,216,.04)", borderRadius: 8 }}>
+    {[["weekly", "1W"], ["monthly", "1M"], ["annually", "1Y"], ["lifetime", "All"]].map(([k, lbl]) => (
+      <button key={k} onClick={() => setRange(k)} style={{ background: range === k ? "rgba(201,168,76,.22)" : "transparent", border: "none", color: range === k ? "#f0d080" : "rgba(244,237,216,.45)", borderRadius: 6, padding: "3px 10px", fontSize: 10.5, cursor: "pointer", fontFamily: "'Cinzel',serif", fontWeight: 700 }}>{lbl}</button>
+    ))}
+  </div>;
+}
+function useHover(n) {
+  const [hi, setHi] = useState(null);
+  const onMove = (e) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    const rx = ((e.clientX - r.left) / r.width) * CW;
+    let idx = Math.round(((rx - PL) / (CW - PL - PR)) * (n - 1));
+    setHi(Math.max(0, Math.min(n - 1, idx)));
+  };
+  return [hi, onMove, () => setHi(null)];
+}
+function Tip({ x, children }) {
+  return <div style={{ position: "absolute", left: `${Math.min(Math.max((x / CW) * 100, 12), 88)}%`, top: -4, transform: "translate(-50%,-100%)", pointerEvents: "none", background: "rgba(20,14,10,.96)", border: "1px solid rgba(201,168,76,.45)", borderRadius: 9, padding: "6px 11px", fontSize: 11.5, color: "#f4edd8", whiteSpace: "nowrap", zIndex: 5, boxShadow: "0 8px 22px rgba(0,0,0,.5)" }}>{children}</div>;
+}
+
+// Area chart. Accepts a plain array (data) or a ranged object (series = {weekly,monthly,annually,lifetime}).
+// Header shows the period total, and how the latest half compares with the half before it.
+function LineChart({ data, series, color = "#c9a84c", money, label = "total" }) {
+  const gid = useId().replace(/:/g, "");
+  const ranged = series && typeof series === "object" && !Array.isArray(series);
+  const [range, setRange] = useState("monthly");
+  const pts = ranged ? (series[range] || series.monthly || []) : (data || []);
+  const n = pts.length;
+  const [hi, onMove, onLeave] = useHover(n);
+  if (!ranged && !data) return <div style={{ height: 150, display: "flex", alignItems: "center", justifyContent: "center", color: "rgba(244,237,216,.4)", fontSize: 12 }}>Loading…</div>;
+  const vals = pts.map((d) => Number(d.count) || 0);
+  const total = vals.reduce((a, b) => a + b, 0);
+  const half = Math.floor(n / 2);
+  const prev = vals.slice(0, half).reduce((a, b) => a + b, 0), cur = vals.slice(n - half).reduce((a, b) => a + b, 0);
+  const delta = half && prev > 0 ? Math.round(((cur - prev) / prev) * 100) : null;
+  const max = niceMax(Math.max(...vals, 0));
+  const x = (i) => PL + (i / (n - 1 || 1)) * (CW - PL - PR);
+  const y = (v) => PT + (1 - v / max) * (CH - PT - PB);
+  // Smooth curve (monotone-ish cubic through the points).
+  let path = "";
+  pts.forEach((d, i) => {
+    const px = x(i), py = y(vals[i]);
+    if (i === 0) { path = `M${px},${py}`; return; }
+    const cx = (x(i - 1) + px) / 2;
+    path += ` C${cx},${y(vals[i - 1])} ${cx},${py} ${px},${py}`;
+  });
+  const area = n ? `${path} L${x(n - 1)},${CH - PB} L${x(0)},${CH - PB} Z` : "";
+  const fmt = (v) => money ? `$${(Number(v) || 0).toLocaleString("en-US", { maximumFractionDigits: 2 })}` : (Number(v) || 0).toLocaleString();
+  const p = hi != null && pts[hi];
+  return (
+    <div>
+      <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: 10, marginBottom: 8, flexWrap: "wrap" }}>
+        <div style={{ display: "flex", alignItems: "baseline", gap: 9 }}>
+          <span style={{ fontSize: 22, fontWeight: 800, color, fontFamily: "'Cinzel',serif" }}>{fmt(total)}</span>
+          <span style={{ fontSize: 11, color: "rgba(244,237,216,.45)" }}>{label}</span>
+          {delta != null && <span title="Second half of this period vs the first half" style={{ fontSize: 11, fontWeight: 700, padding: "2px 7px", borderRadius: 20, color: delta >= 0 ? "#4ade80" : "#ff8a7a", background: delta >= 0 ? "rgba(74,222,128,.1)" : "rgba(255,138,122,.1)" }}>{delta >= 0 ? "▲" : "▼"} {Math.abs(delta)}%</span>}
+        </div>
+        {ranged && <RangeTabs range={range} setRange={(k) => { setRange(k); onLeave(); }} />}
+      </div>
+      <div style={{ position: "relative" }} onMouseMove={onMove} onMouseLeave={onLeave}>
+        <svg viewBox={`0 0 ${CW} ${CH}`} style={{ width: "100%", height: "auto", display: "block", overflow: "visible" }}>
+          <defs><linearGradient id={`g${gid}`} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={color} stopOpacity=".38" /><stop offset="100%" stopColor={color} stopOpacity={money ? ".08" : "0"} /></linearGradient></defs>
+          <Axes max={max} pts={pts} money={money} />
+          {money && pts.map((d, i) => { const bw = (CW - PL - PR) / (n || 1) * .62, hh = (CH - PB) - y(vals[i]); return vals[i] > 0 ? <rect key={i} x={x(i) - bw / 2} y={y(vals[i])} width={bw} height={hh} rx="2" fill={`url(#g${gid})`} stroke={color} strokeWidth="1.2" /> : null; })}
+          {!money && n > 0 && <path d={area} fill={`url(#g${gid})`} />}
+          {!money && n > 0 && <path d={path} fill="none" stroke={color} strokeWidth="2.4" strokeLinejoin="round" strokeLinecap="round" style={{ filter: `drop-shadow(0 0 6px ${color}66)` }} />}
+          {!money && n > 0 && hi == null && <circle cx={x(n - 1)} cy={y(vals[n - 1])} r="3.5" fill={color} stroke="#0a0608" strokeWidth="1.5" />}
+          {p && <line x1={x(hi)} y1={PT} x2={x(hi)} y2={CH - PB} stroke="rgba(244,237,216,.25)" strokeDasharray="3 3" />}
+          {p && !money && <circle cx={x(hi)} cy={y(vals[hi])} r="5" fill={color} stroke="#0a0608" strokeWidth="2" />}
+        </svg>
+        {p && <Tip x={x(hi)}><div style={{ color: "rgba(244,237,216,.55)", fontSize: 10 }}>{dateLbl(p.date)}</div><div style={{ fontWeight: 800, color, fontSize: 13 }}>{fmt(p.count)}</div></Tip>}
+      </div>
+    </div>
+  );
+}
+
+// Two series on one chart (signed-in vs guest, landing vs board), with share-of-total in the legend.
+function VisitorChart({ series, keys, labels, colors }) {
+  const K = keys || ["authed", "guest"], L = labels || ["Signed-in", "Guest"], C = colors || ["#c9a84c", "#7f8fa0"];
+  const gid = useId().replace(/:/g, "");
+  const [range, setRange] = useState("monthly");
+  const pts = (series && (series[range] || series.monthly)) || [];
+  const n = pts.length;
+  const [hi, onMove, onLeave] = useHover(n);
+  const max = niceMax(Math.max(0, ...pts.map((d) => Math.max(d[K[0]] || 0, d[K[1]] || 0))));
+  const x = (i) => PL + (i / (n - 1 || 1)) * (CW - PL - PR);
+  const y = (v) => PT + (1 - v / max) * (CH - PT - PB);
+  const line = (k) => pts.map((d, i) => `${i ? "L" : "M"}${x(i)},${y(d[k] || 0)}`).join(" ");
+  const tot = K.map((k) => pts.reduce((a, d) => a + (d[k] || 0), 0));
+  const all = tot[0] + tot[1] || 1;
+  const p = hi != null && pts[hi];
+  return (
+    <div>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 8, flexWrap: "wrap" }}>
+        <div style={{ display: "flex", gap: 14 }}>
+          {[0, 1].map((j) => <span key={j} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11.5, color: "rgba(244,237,216,.7)" }}>
+            <span style={{ width: 10, height: 10, borderRadius: 3, background: C[j] }} />{L[j]} <b style={{ color: C[j] }}>{Math.round(tot[j] / all * 100)}%</b>
+          </span>)}
+        </div>
+        <RangeTabs range={range} setRange={(k) => { setRange(k); onLeave(); }} />
+      </div>
+      <div style={{ position: "relative" }} onMouseMove={onMove} onMouseLeave={onLeave}>
+        <svg viewBox={`0 0 ${CW} ${CH}`} style={{ width: "100%", height: "auto", display: "block", overflow: "visible" }}>
+          <defs>{[0, 1].map((j) => <linearGradient key={j} id={`v${gid}${j}`} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={C[j]} stopOpacity=".22" /><stop offset="100%" stopColor={C[j]} stopOpacity="0" /></linearGradient>)}</defs>
+          <Axes max={max} pts={pts} />
+          {n > 0 && [1, 0].map((j) => <g key={j}>
+            <path d={`${line(K[j])} L${x(n - 1)},${CH - PB} L${x(0)},${CH - PB} Z`} fill={`url(#v${gid}${j})`} />
+            <path d={line(K[j])} fill="none" stroke={C[j]} strokeWidth="2.2" strokeLinejoin="round" strokeLinecap="round" />
+          </g>)}
+          {p && <line x1={x(hi)} y1={PT} x2={x(hi)} y2={CH - PB} stroke="rgba(244,237,216,.25)" strokeDasharray="3 3" />}
+          {p && [0, 1].map((j) => <circle key={j} cx={x(hi)} cy={y(p[K[j]] || 0)} r="4.5" fill={C[j]} stroke="#0a0608" strokeWidth="2" />)}
+        </svg>
+        {p && <Tip x={x(hi)}><div style={{ color: "rgba(244,237,216,.55)", fontSize: 10 }}>{dateLbl(p.date)}</div>{[0, 1].map((j) => <div key={j} style={{ color: C[j] }}>{L[j]}: <b>{p[K[j]] || 0}</b></div>)}</Tip>}
+      </div>
+    </div>
+  );
+}
+
+// Stacked daily bars: new (gold) on top of returning (teal), with hover detail.
+function NRChart({ data }) {
+  const rows = data || [];
+  const n = rows.length;
+  const [hi, setHi] = useState(null);
+  const max = niceMax(Math.max(0, ...rows.map((d) => (d.new || 0) + (d.returning || 0))));
+  const bw = (CW - PL - PR) / (n || 1);
+  const h = (v) => (v / max) * (CH - PT - PB);
+  const totNew = rows.reduce((a, d) => a + (d.new || 0), 0), totRet = rows.reduce((a, d) => a + (d.returning || 0), 0);
+  const p = hi != null && rows[hi];
+  return (
+    <div>
+      <div style={{ display: "flex", gap: 14, marginBottom: 8, fontSize: 11.5, color: "rgba(244,237,216,.7)" }}>
+        <span style={{ display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 10, height: 10, borderRadius: 3, background: "#c9a84c" }} />New <b style={{ color: "#c9a84c" }}>{totNew.toLocaleString()}</b></span>
+        <span style={{ display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 10, height: 10, borderRadius: 3, background: "#7ecfb3" }} />Returning <b style={{ color: "#7ecfb3" }}>{totRet.toLocaleString()}</b></span>
+      </div>
+      <div style={{ position: "relative" }} onMouseLeave={() => setHi(null)}>
+        <svg viewBox={`0 0 ${CW} ${CH}`} style={{ width: "100%", height: "auto", display: "block", overflow: "visible" }}>
+          <Axes max={max} pts={rows.map((d, i) => ({ date: d.date, i }))} />
+          {rows.map((d, i) => {
+            const bx = PL + i * bw + bw * .14, w = Math.max(1, bw * .72);
+            const rh = h(d.returning || 0), nh = h(d.new || 0), base = CH - PB;
+            return <g key={i} onMouseEnter={() => setHi(i)} opacity={hi == null || hi === i ? 1 : .45}>
+              <rect x={PL + i * bw} y={PT} width={bw} height={CH - PT - PB} fill="transparent" />
+              <rect x={bx} y={base - rh} width={w} height={rh} rx="2" fill="#7ecfb3" />
+              <rect x={bx} y={base - rh - nh} width={w} height={nh} rx="2" fill="#c9a84c" />
+            </g>;
+          })}
+        </svg>
+        {p && <Tip x={PL + hi * bw + bw / 2}><div style={{ color: "rgba(244,237,216,.55)", fontSize: 10 }}>{dateLbl(p.date)}</div><div style={{ color: "#c9a84c" }}>New: <b>{p.new || 0}</b></div><div style={{ color: "#7ecfb3" }}>Returning: <b>{p.returning || 0}</b></div></Tip>}
+      </div>
+    </div>
+  );
+}
+
+// Ranked horizontal bars. `share` adds each row's % of the total.
+function BarList({ rows, empty, color = "linear-gradient(90deg,#c9a84c,#e8613a)", plain, share, limit = 10 }) {
+  const [more, setMore] = useState(false);
+  if (!rows || rows.length === 0) return <div style={{ color: "rgba(244,237,216,.4)", fontSize: 12, fontStyle: "italic" }}>{empty}</div>;
+  const max = Math.max(1, ...rows.map((r) => r.count));
+  const total = rows.reduce((a, r) => a + (Number(r.count) || 0), 0) || 1;
+  const shown = more ? rows : rows.slice(0, limit);
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      {shown.map((r, i) => {
+        const name = plain ? r.label : (r.label || "").split("|").slice(0, 2).join(" · ");
+        return (
+          <div key={i} style={{ display: "grid", gridTemplateColumns: "18px 1fr auto", alignItems: "center", gap: 8 }}>
+            <span style={{ fontSize: 10, color: i < 3 ? "#f0d080" : "rgba(244,237,216,.3)", fontWeight: 800, textAlign: "right" }}>{i + 1}</span>
+            <div style={{ position: "relative", height: 26, borderRadius: 7, background: "rgba(244,237,216,.035)", overflow: "hidden" }} title={`${name} — ${r.count}`}>
+              <div style={{ position: "absolute", inset: 0, width: `${Math.max(2, (r.count / max) * 100)}%`, background: color, opacity: .28, borderRadius: 7 }} />
+              <div style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: 3, background: color, borderRadius: 2 }} />
+              <span style={{ position: "relative", display: "block", lineHeight: "26px", padding: "0 10px", fontSize: 12, color: "rgba(244,237,216,.88)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{name}</span>
+            </div>
+            <span style={{ fontSize: 12, minWidth: 34, textAlign: "right" }}><b style={{ color: "#f0d080" }}>{(Number(r.count) || 0).toLocaleString()}</b>{share && <span style={{ color: "rgba(244,237,216,.4)", fontSize: 10.5 }}> · {Math.round((r.count / total) * 100)}%</span>}</span>
+          </div>
+        );
+      })}
+      {rows.length > limit && <button onClick={() => setMore(!more)} style={{ alignSelf: "flex-start", background: "none", border: "none", color: GOLD, fontSize: 11.5, cursor: "pointer", padding: "2px 0 0 26px" }}>{more ? "Show less" : `Show all ${rows.length}`}</button>}
+    </div>
   );
 }

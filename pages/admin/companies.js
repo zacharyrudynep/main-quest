@@ -5,6 +5,7 @@
 import Head from "next/head";
 import { useEffect, useMemo, useState } from "react";
 import { supabase } from "../../lib/supabase";
+import AdminNav from "../../lib/AdminNav";
 
 const GOLD = "#c9a84c";
 const G = "linear-gradient(135deg,#c9a84c,#e8613a)";
@@ -203,13 +204,9 @@ export default function CompaniesAdmin() {
       </Head>
       <div style={{ minHeight: "100vh", background: "radial-gradient(1100px 620px at 50% -12%, rgba(139,32,32,.14), transparent), #080608", color: "#f4edd8", fontFamily: "system-ui,-apple-system,Segoe UI,Roboto,sans-serif", padding: "28px 18px 120px" }}>
         <div style={{ maxWidth: 920, margin: "0 auto" }}>
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12, marginBottom: 18 }}>
-            <div style={{ fontFamily: "'Cinzel Decorative',serif", fontSize: 22, fontWeight: 700, background: G, WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent" }}>Company Editor</div>
-            <div style={{ display: "flex", gap: 14 }}>
-              <a href="/admin/ats-detect" style={{ textDecoration: "none", color: GOLD, fontSize: 12, fontFamily: "'Cinzel',serif" }}>ATS Detector</a>
-              <a href="/admin" style={{ textDecoration: "none", color: "rgba(244,237,216,.55)", fontSize: 12, fontFamily: "'Cinzel',serif" }}>← Back to admin</a>
-            </div>
-          </div>
+          <AdminNav page="/admin/companies" />
+          <div style={{ fontFamily: "'Cinzel',serif", fontSize: 18, fontWeight: 800, color: "#f0d080", marginBottom: 10 }}>Company Editor</div>
+          <div style={{ display: "flex", gap: 14, flexWrap: "wrap", marginBottom: 14, fontSize: 12.5 }}>{[["/verify","Verify a slug"],["/trends","Hiring Trends"]].map(([h,l]) => <a key={h} href={h} style={{ color: GOLD, textDecoration: "none" }}>{l} →</a>)}</div>
 
           {status === "loading" && <Note>Loading company directory…</Note>}
           {status === "login" && <Note>Please sign in as the owner on the <a href="/" style={{ color: GOLD }}>board</a> first, then return here.</Note>}

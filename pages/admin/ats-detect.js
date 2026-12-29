@@ -6,6 +6,7 @@
 import Head from "next/head";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "../../lib/supabase";
+import AdminNav from "../../lib/AdminNav";
 
 const GOLD = "#c9a84c";
 const G = "linear-gradient(135deg,#c9a84c,#e8613a)";
@@ -148,13 +149,9 @@ export default function AtsDetect() {
       <Head><title>Main Quest — ATS Detector</title><meta name="robots" content="noindex" /></Head>
       <div style={{ minHeight: "100vh", background: "radial-gradient(1100px 620px at 50% -12%, rgba(139,32,32,.14), transparent), #080608", color: TEXT, fontFamily: "system-ui,-apple-system,Segoe UI,Roboto,sans-serif", padding: "28px 18px 80px" }}>
         <div style={{ maxWidth: 1100, margin: "0 auto" }}>
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12, marginBottom: 6 }}>
-            <div style={{ fontFamily: "'Cinzel Decorative',serif", fontSize: 22, fontWeight: 700, background: G, WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent" }}>ATS Detector</div>
-            <div style={{ display: "flex", gap: 14 }}>
-              <a href="/admin/companies" style={{ textDecoration: "none", color: "rgba(244,237,216,.55)", fontSize: 12, fontFamily: "'Cinzel',serif" }}>Company Editor</a>
-              <a href="/admin" style={{ textDecoration: "none", color: "rgba(244,237,216,.55)", fontSize: 12, fontFamily: "'Cinzel',serif" }}>← Back to admin</a>
-            </div>
-          </div>
+          <AdminNav page="/admin/ats-detect" />
+          <div style={{ fontFamily: "'Cinzel',serif", fontSize: 18, fontWeight: 800, color: "#f0d080", marginBottom: 10 }}>ATS Detector</div>
+          <div style={{ display: "flex", gap: 14, flexWrap: "wrap", marginBottom: 14, fontSize: 12.5 }}>{[["/verify","Verify a slug"],["/trends","Hiring Trends"]].map(([h,l]) => <a key={h} href={h} style={{ color: GOLD, textDecoration: "none" }}>{l} →</a>)}</div>
           <div style={{ fontSize: 12.5, color: "rgba(244,237,216,.5)", marginBottom: 18, lineHeight: 1.6 }}>
             Checks the careers page of every studio with no job feed, finds the job platform it uses, and verifies the board. Nothing changes until you add selected studios.
           </div>

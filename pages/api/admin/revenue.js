@@ -4,6 +4,20 @@ import { supabaseAdmin } from "../../../lib/supabaseAdmin";
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || "").toLowerCase();
 const stripe = process.env.STRIPE_SECRET_KEY ? new Stripe(process.env.STRIPE_SECRET_KEY) : null;
 const money = (n) => Math.round(n * 100) / 100;
+// Test purchases are left out of every revenue number:
+//   • anything paid by ADMIN_EMAIL or an address in REVENUE_EXCLUDE_EMAILS (comma-separated)
+//   • anything created before REVENUE_START (YYYY-MM-DD, Eastern) — set it to the day of your first real sale
+//   • anything Stripe marks as test mode
+const EXCLUDE = new Set([ADMIN_EMAIL, ...String(process.env.REVENUE_EXCLUDE_EMAILS || "").split(",")].map((x) => x.trim().toLowerCase()).filter(Boolean));
+const START_STR = /^\d{4}-\d{2}-\d{2}$/.test(String(process.env.REVENUE_START || "").trim()) ? String(process.env.REVENUE_START).trim() : "";
+// Midnight Eastern on REVENUE_START, in unix seconds (EST offset; an hour off in summer is irrelevant here).
+const START_TS = START_STR ? Math.floor(new Date(START_STR + "T05:00:00Z").getTime() / 1000) : 0;
+const emailOf = (x) => {
+  if (!x) return "";
+  const c = x.customer && typeof x.customer === "object" ? x.customer : null;
+  return String((c && c.email) || (x.billing_details && x.billing_details.email) || x.receipt_email || x.customer_email || "").toLowerCase();
+};
+const isTest = (x) => x.livemode === false || (START_TS && x.created < START_TS) || EXCLUDE.has(emailOf(x));
 // Revenue days are bucketed in Eastern time (midnight-to-midnight ET), matching the rest of the dashboard.
 const TZ = "America/New_York";
 const etDay = (d) => new Date(d).toLocaleDateString("en-CA", { timeZone: TZ }); // YYYY-MM-DD in ET
@@ -25,9 +39,10 @@ export default async function handler(req, res) {
     const cutoff = Math.floor(Date.now() / 1000) - 30 * 86400;
 
     // ── Active subscriptions → MRR + plan mix ──
-    let mrr = 0, activeSubs = 0, i = 0;
+    let mrr = 0, activeSubs = 0, i = 0, excludedCount = 0;
     const planCounts = {};
-    for await (const sub of stripe.subscriptions.list({ status: "active", limit: 100 })) {
+    for await (const sub of stripe.subscriptions.list({ status: "active", limit: 100, expand: ["data.customer"] })) {
+      if (isTest(sub)) { excludedCount++; if (++i >= 5000) break; continue; }
       activeSubs++;
       const item = sub.items && sub.items.data && sub.items.data[0];
       if (item && item.price) {
@@ -41,10 +56,12 @@ export default async function handler(req, res) {
     }
 
     // ── Charges → revenue (all-time + 30d + by day + one-time lifetime) ──
-    let totalRevenue = 0, revenue30 = 0, lifetimeCount = 0, c = 0;
+    let totalRevenue = 0, revenue30 = 0, lifetimeCount = 0, c = 0, firstSale = 0;
     const revByDay = {};
-    for await (const ch of stripe.charges.list({ limit: 100 })) {
-      if (ch.paid && !ch.refunded) {
+    for await (const ch of stripe.charges.list({ limit: 100, expand: ["data.customer"] })) {
+      if (ch.paid && !ch.refunded && isTest(ch)) excludedCount++;
+      else if (ch.paid && !ch.refunded) {
+        if (!firstSale || ch.created < firstSale) firstSale = ch.created;
         const amt = (ch.amount - (ch.amount_refunded || 0)) / 100;
         totalRevenue += amt;
         if (ch.created >= cutoff) {
@@ -59,14 +76,17 @@ export default async function handler(req, res) {
 
     // ── New + canceled subs in the last 30 days (churn) ──
     let newSubs30 = 0, canceledSubs30 = 0, n = 0, k = 0;
-    for await (const sub of stripe.subscriptions.list({ limit: 100, created: { gte: cutoff } })) { newSubs30++; if (++n >= 2000) break; }
-    for await (const sub of stripe.subscriptions.list({ status: "canceled", limit: 100 })) { if (sub.canceled_at && sub.canceled_at >= cutoff) canceledSubs30++; if (++k >= 5000) break; }
+    for await (const sub of stripe.subscriptions.list({ limit: 100, created: { gte: cutoff }, expand: ["data.customer"] })) { if (!isTest(sub)) newSubs30++; if (++n >= 2000) break; }
+    for await (const sub of stripe.subscriptions.list({ status: "canceled", limit: 100, expand: ["data.customer"] })) { if (!isTest(sub) && sub.canceled_at && sub.canceled_at >= cutoff) canceledSubs30++; if (++k >= 5000) break; }
 
     const days = [];
     { const today = etDay(Date.now()); for (let j = 29; j >= 0; j--) days.push(addDays(today, -j)); }
 
     res.status(200).json({
       configured: true,
+      since: START_STR || (firstSale ? etDay(firstSale * 1000) : null),
+      excludedCount,
+      excludedEmails: [...EXCLUDE],
       mrr: money(mrr),
       arr: money(mrr * 12),
       activeSubs,

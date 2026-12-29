@@ -4,6 +4,7 @@
 import Head from "next/head";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { supabase } from "../../lib/supabase";
+import AdminNav from "../../lib/AdminNav";
 
 const GOLD = "#c9a84c";
 const G = "linear-gradient(135deg,#c9a84c,#e8613a)";
@@ -79,12 +80,9 @@ export default function FeedHealth() {
       <Head><title>Main Quest — Feed Health</title><meta name="robots" content="noindex" /></Head>
       <div style={{ minHeight: "100vh", background: "radial-gradient(1100px 620px at 50% -12%, rgba(139,32,32,.14), transparent), #080608", color: TEXT, fontFamily: "system-ui,-apple-system,Segoe UI,Roboto,sans-serif", padding: "28px 18px 80px" }}>
         <div style={{ maxWidth: 1080, margin: "0 auto", display: "flex", flexDirection: "column", gap: 14 }}>
-          <div style={{ display: "flex", alignItems: "baseline", gap: 12, flexWrap: "wrap" }}>
-            <div style={{ fontFamily: "'Cinzel Decorative',serif", fontSize: 22, fontWeight: 700, background: G, WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent" }}>Feed Health</div>
-            <a href="/admin/companies" style={{ color: GOLD, fontSize: 13 }}>Company Editor</a>
-            <a href="/admin/ats-detect" style={{ color: GOLD, fontSize: 13 }}>ATS Detector</a>
-            <a href="/verify" style={{ color: GOLD, fontSize: 13 }}>Verify a slug</a>
-          </div>
+          <AdminNav page="/admin/feed-health" />
+          <div style={{ fontFamily: "'Cinzel',serif", fontSize: 18, fontWeight: 800, color: "#f0d080", marginBottom: 10 }}>Feed Health</div>
+          <div style={{ display: "flex", gap: 14, flexWrap: "wrap", marginBottom: 14, fontSize: 12.5 }}>{[["/verify","Verify a slug"],["/trends","Hiring Trends"]].map(([h,l]) => <a key={h} href={h} style={{ color: GOLD, textDecoration: "none" }}>{l} →</a>)}</div>
 
           {phase === "loading" && <div style={card}>Loading…</div>}
           {phase === "denied" && <div style={card}>Sign in as the owner on the <a href="/" style={{ color: GOLD }}>board</a> (or via <a href="/break-glass" style={{ color: GOLD }}>break-glass</a>), then reload.</div>}
