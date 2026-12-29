@@ -2,7 +2,7 @@
 // Data comes from the snapshot build (lib/feedHealth.js) — every ~25 minutes each feed's job
 // count, time and errors are recorded, and problems are listed here (and emailed).
 import Head from "next/head";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "../../lib/supabase";
 import AdminNav from "../../lib/AdminNav";
 
@@ -49,9 +49,9 @@ export default function FeedHealth() {
   }, []);
   useEffect(() => { load(); }, [load]);
 
-  const act = async (action, id, days) => {
-    setBusy(id);
-    try { await fetch("/api/admin/feed-health", { method: "POST", headers: { "Content-Type": "application/json", ...(await authHeaders()) }, body: JSON.stringify({ action, id, days }) }); await load(); }
+  const act = async (action, id, days, key) => {
+    setBusy(id || key);
+    try { await fetch("/api/admin/feed-health", { method: "POST", headers: { "Content-Type": "application/json", ...(await authHeaders()) }, body: JSON.stringify({ action, id, days, key }) }); await load(); }
     finally { setBusy(""); }
   };
 
@@ -96,7 +96,7 @@ export default function FeedHealth() {
               {!data.lastBuild && <div style={{ flexBasis: "100%", color: "rgba(244,237,216,.6)" }}>Nothing recorded yet — the next snapshot build fills this in. Drops and round-number checks need 3–4 builds of history (about 2 hours).</div>}
             </div>
 
-            <AuditPanel card={card} />
+            <AuditPanel card={card} onUpdate={load} />
 
             {grouped.length === 0 && data.lastBuild && <div style={{ ...card, color: "#7ecfb3" }}>All feeds look healthy.</div>}
             {grouped.map(([sev, list]) => <div key={sev} style={{ ...card, background: SEV[sev].bg, borderColor: SEV[sev].border }}>
@@ -112,14 +112,26 @@ export default function FeedHealth() {
                       <div style={{ fontSize: 11.5, color: "rgba(244,237,216,.4)", marginTop: 3, fontFamily: "ui-monospace,Menlo,monospace" }}>{i.key}</div>
                     </div>
                     <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                      <a href={verifyHref(f)} target="_blank" rel="noreferrer" style={{ ...small, textDecoration: "none" }}>Check on /verify</a>
+                      <a href={verifyHref(f)} target="_blank" rel="noreferrer" style={{ ...small, textDecoration: "none" }}>Check in Verify</a>
+                      <button disabled={busy === i.id} onClick={() => act("resolve", i.id)} title="I fixed it — hide this until a newer build or full check still finds it" style={{ ...small, color: "#7ecfb3", borderColor: "rgba(126,207,179,.45)", background: "rgba(126,207,179,.08)" }}>✓ Resolved</button>
+                      {["down", "zero", "drop", "empty-long", "check-dead", "check-moved", "check-blocked", "check-timeout"].includes(i.type) && <button disabled={busy === i.key} onClick={() => act("confirm", null, null, i.key)} title="The slug and platform are right — the studio just has no openings. Moves it to Confirmed empty until it has jobs again." style={{ ...small, color: "#a8c8e0", borderColor: "rgba(168,200,224,.4)", background: "rgba(168,200,224,.06)" }}>Correct — just empty</button>}
                       <button disabled={busy === i.id} onClick={() => act("mute", i.id, 7)} style={small}>Hide 7 days</button>
-                      <button disabled={busy === i.id} onClick={() => act("mute", i.id, 90)} style={small}>Hide 90 days</button>
                     </div>
                   </div>;
                 })}
               </div>
             </div>)}
+
+            {(data.confirmed || []).length > 0 && <div style={{ ...card, fontSize: 12.5 }}>
+              <div style={{ fontWeight: 700, marginBottom: 4, color: "#a8c8e0" }}>Confirmed empty · {data.confirmed.length}</div>
+              <div style={{ fontSize: 11.5, color: "rgba(244,237,216,.45)", marginBottom: 8 }}>You confirmed these slugs are right and the studio just has no openings. They're not reported as problems until they have jobs again — after that, a new drop to zero is reported normally.</div>
+              {data.confirmed.map((c) => <div key={c.key} style={{ display: "flex", gap: 10, alignItems: "center", padding: "4px 0", borderTop: "1px solid rgba(244,237,216,.05)" }}>
+                <span style={{ fontWeight: 700, minWidth: 140 }}>{c.studios.join(", ") || "—"}</span>
+                <span style={{ fontFamily: "ui-monospace,Menlo,monospace", color: "rgba(244,237,216,.55)", flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.key}</span>
+                <span style={{ color: "rgba(244,237,216,.45)", whiteSpace: "nowrap" }}>since {new Date(c.at).toLocaleDateString()}</span>
+                <button disabled={busy === c.key} onClick={() => act("unconfirm", null, null, c.key)} style={small}>Undo</button>
+              </div>)}
+            </div>}
 
             {data.muted.length > 0 && <div style={{ ...card, fontSize: 12.5 }}>
               <div style={{ fontWeight: 700, marginBottom: 6, color: "rgba(244,237,216,.7)" }}>Hidden</div>
@@ -165,7 +177,7 @@ const AST = {
   ok: ["Working", "#7ecfb3"], empty: ["Valid, 0 jobs", "#a8c8e0"], moved: ["Moved / closed", "#ff8a7a"],
   dead: ["Broken", "#ff8a7a"], blocked: ["Rate-limited", "#e8a070"], timeout: ["Too slow", "#e8a070"],
 };
-function AuditPanel({ card }) {
+function AuditPanel({ card, onUpdate }) {
   const [st, setSt] = useState(null);
   const [running, setRunning] = useState(false);
   const [total, setTotal] = useState(0);
@@ -176,6 +188,13 @@ function AuditPanel({ card }) {
   }, []);
   useEffect(() => { load(); }, [load]);
   useEffect(() => { if (!running) return; const id = setInterval(() => { if (!document.hidden) load(); }, 2500); return () => clearInterval(id); }, [running, load]);
+  // Keep the problem lists below in step with the check: refresh them every ~10s while it
+  // runs, and once more when it finishes.
+  const wasRunning = useRef(false);
+  useEffect(() => {
+    if (running) { wasRunning.current = true; const id = setInterval(() => { if (!document.hidden && onUpdate) onUpdate(); }, 10000); return () => clearInterval(id); }
+    if (wasRunning.current && onUpdate) { wasRunning.current = false; onUpdate(); }
+  }, [running, onUpdate]);
   const act = async (action) => { await fetch("/api/admin/feed-audit", { method: "POST", headers: { "Content-Type": "application/json", ...(await authHeaders()) }, body: JSON.stringify({ action }) }); setTimeout(load, 500); if (action === "start") setRunning(true); };
   const res = (st && st.results) || [];
   const byPlat = useMemo(() => {
