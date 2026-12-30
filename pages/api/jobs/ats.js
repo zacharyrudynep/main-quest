@@ -236,38 +236,70 @@ export default async function handler(req, res) {
   }
 
   if (platform === 'dayforce') {
-    // Dayforce geo search: POST, paginated by paginationStart (25/page), returns
-    // maxCount (total) and jobPostings with full descriptions.
-    const v = variants[0];
-    const ns = String(slug).split(':')[0] || '';
-    const board = String(slug).split(':')[1] || 'CANDIDATEPORTAL';
-    const dfHeaders = { ...headers, 'Content-Type': 'application/json',
-      'Referer': `https://jobs.dayforcehcm.com/en-US/${ns}/${board}` };
+    // Dayforce career-site search: POST /api/geo/{ns}/jobposting/search, 25 per page, full
+    // descriptions included. A bare POST now gets 403 — the site first hands out a CSRF
+    // token (GET /api/auth/csrf → {csrfToken} + a cookie) that must come back as the
+    // x-csrf-token header with that cookie. If our server is still refused (Dayforce sits
+    // behind Cloudflare), the same handshake is done from the Cloudflare Worker.
+    // Slug: "namespace:BOARD" (optionally ":fr-CA" etc. for a non-English board).
+    const [ns = '', board = 'CANDIDATEPORTAL', culture = 'en-US'] = String(slug).split(':');
+    const url = `https://jobs.dayforcehcm.com/api/geo/${ns}/jobposting/search`;
+    const proxyUrl = process.env.WORKDAY_PROXY_URL || '';
+    let session = null, useWorker = false;
+    const handshake = async () => {
+      const r = await fetch('https://jobs.dayforcehcm.com/api/auth/csrf', { headers: { ...headers, Accept: 'application/json',
+        Referer: `https://jobs.dayforcehcm.com/${culture}/${ns}/${board}` }, signal: AbortSignal.timeout(15000) });
+      if (!r.ok) { attempts.push({ url: 'https://jobs.dayforcehcm.com/api/auth/csrf', status: r.status }); return null; }
+      const j = await r.json().catch(() => ({}));
+      const sc = typeof r.headers.getSetCookie === 'function' ? r.headers.getSetCookie() : [r.headers.get('set-cookie') || ''];
+      const cookie = sc.map(c => String(c).split(';')[0]).filter(Boolean).join('; ');
+      return j.csrfToken ? { token: j.csrfToken, cookie } : null;
+    };
+    const page = async (start) => {
+      const body = { clientNamespace: ns, jobBoardCode: board, cultureCode: culture, distanceUnit: 0, paginationStart: start };
+      if (!useWorker) {
+        if (!session) session = await handshake();
+        const r = await fetch(url, { method: 'POST', signal: AbortSignal.timeout(20000), headers: { ...headers, 'Content-Type': 'application/json', Accept: 'application/json',
+          Referer: `https://jobs.dayforcehcm.com/${culture}/${ns}/${board}`, Origin: 'https://jobs.dayforcehcm.com',
+          ...(session ? { 'x-csrf-token': session.token, Cookie: session.cookie } : {}) }, body: JSON.stringify(body) });
+        if (r.ok) return { status: 200, data: await r.json() };
+        attempts.push({ url, status: r.status, start });
+        if (!proxyUrl || ![401, 403, 429, 503].includes(r.status)) return { status: r.status };
+        useWorker = true;
+      }
+      const w = await fetch(proxyUrl, { method: 'POST', signal: AbortSignal.timeout(30000),
+        headers: { 'Content-Type': 'application/json', 'x-mq-key': process.env.WORKDAY_PROXY_KEY || '' },
+        body: JSON.stringify({ url, dayforce: body }) });
+      if (!w.ok) { attempts.push({ url, status: w.status, via: 'cloudflare-worker', start }); return { status: w.status }; }
+      return { status: 200, data: await w.json(), worker: true };
+    };
+    let lastStatus = 0;
     try {
       let start = 0, all = [], maxCount = null, pages = 0;
       while (pages < 40) { // hard cap (1000 jobs)
-        const body = { clientNamespace: ns, jobBoardCode: board, cultureCode: 'en-US', distanceUnit: 0, paginationStart: start };
-        const r = await fetch(v.url, { method: 'POST', headers: dfHeaders, body: JSON.stringify(body), signal: AbortSignal.timeout(20000) });
-        if (!r.ok) { attempts.push({ url: v.url, status: r.status, start }); break; }
-        const raw = await r.json();
+        const p = await page(start);
+        lastStatus = p.status;
+        if (p.status !== 200) break;
+        const raw = p.data || {};
         if (maxCount === null) maxCount = raw.maxCount || raw.MaxCount || 0;
-        const page = (raw.jobPostings || raw.JobPostings || []).map(j => ({ ...j, __dfNs: ns, __dfBoard: board }));
-        all = all.concat(page);
-        slugValid = true; validVia = v.url;
+        const list = (raw.jobPostings || raw.JobPostings || []).map(j => ({ ...j, __dfNs: ns, __dfBoard: board, __dfCulture: culture }));
+        all = all.concat(list);
+        slugValid = true; validVia = url;
         pages++; start += 25;
-        if (page.length === 0 || all.length >= (maxCount || 0)) break;
+        if (list.length === 0 || all.length >= (maxCount || 0)) break;
       }
-      attempts.push({ url: v.url, status: 200, found: all.length, total: maxCount });
+      attempts.push({ url, status: lastStatus || 200, found: all.length, total: maxCount, ...(useWorker ? { via: 'cloudflare-worker' } : {}) });
       if (all.length > 0) {
         CACHE_HIT();
-        return res.status(200).json({ jobs: all, count: all.length, platform, slug, used: v.url, slugValid: true, ...(debug ? { attempts } : {}) });
+        return res.status(200).json({ jobs: all, count: all.length, platform, slug, used: url, slugValid: true, ...(debug ? { attempts } : {}) });
       }
     } catch (err) {
-      attempts.push({ url: v.url, error: err.message.slice(0, 80) });
+      attempts.push({ url, error: err.message.slice(0, 80) });
     }
+    if (!slugValid && upstreamFailed(attempts)) return UPSTREAM_UNAVAILABLE();
     if (slugValid) CACHE_EMPTY(); else res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json({ jobs: [], count: 0, platform, slug, slugValid,
-      ...(slugValid ? { used: validVia, note: 'Slug is valid — board exists but has no open postings right now.' } : { note: 'Slug did not resolve to a valid job board.' }),
+      ...(slugValid ? { used: validVia, note: 'Slug is valid — board exists but has no open postings right now.' } : { note: lastStatus === 403 ? 'Dayforce refused the request (403).' : 'Slug did not resolve to a valid job board.' }),
       ...(debug ? { attempts } : {}) });
   }
 
