@@ -1,53 +1,36 @@
 import { supabaseAdmin } from "../../../lib/supabaseAdmin";
 import { checkBanned, logUserIp } from "../../../lib/bans";
 import { containsCrisisSignal, CRISIS_MESSAGE } from "../../../lib/crisisCheck";
+import { generateText } from "../../../lib/gemini";
+import { logAiTxn } from "../../../lib/aiTxn";
 
 // ── Server-side Gemini proxy for AI Apply / AI Email ──────────────────────────
 // Keeps the Gemini key server-only. Requires a signed-in user (blocks anonymous
 // quota abuse), rejects banned users/IPs, and refuses to draft over content that
 // signals a personal crisis. Mirrors the multi-model fallback used by tailor-resume.
 const GEMINI_KEY = process.env.GEMINI_API_KEY;
-const CANDIDATES = ["gemini-flash-latest", "gemini-2.5-flash-lite", "gemini-3.6-flash", "gemini-3.5-flash", "gemini-2.5-flash"];
-let cachedModel = null;
 
-function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
-
-async function callModel(model, payload) {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(GEMINI_KEY)}`;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    let r;
-    try { r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }); }
-    catch (e) { if (attempt === 1) return { kind: "busy" }; await sleep(600 * (attempt + 1)); continue; }
-    const data = await r.json().catch(() => ({}));
-    if (r.status === 429 || r.status === 503) { if (attempt === 1) return { kind: "busy" }; await sleep(600 * (attempt + 1)); continue; }
-    if (r.status === 404) return { kind: "notfound", detail: `404 ${model}` };
-    if (!r.ok) return { kind: "error", detail: `${r.status} ${(data.error && data.error.message) || "error"}`.slice(0, 200) };
-    const cand = (data.candidates || [])[0];
-    const text = cand && cand.content && cand.content.parts ? cand.content.parts.map((p) => p.text || "").join("") : "";
-    if (text) return { kind: "ok", text, model };
-    return { kind: "empty", detail: `empty (finish: ${(cand && cand.finishReason) || "?"})` };
-  }
-  return { kind: "busy" };
+// The app asks this route for JSON (AI Apply's match report, the AI email). A reply that
+// isn't valid JSON, or is cut off, used to reach the browser and fail there. Now it's
+// checked here: JSON mode when the prompt asks for JSON, and one more try if the answer
+// still doesn't parse.
+function jsonOk(t) {
+  const c = String(t || "").replace(/```json|```/g, "").trim();
+  const s = c.indexOf("{"), e = c.lastIndexOf("}");
+  if (s < 0 || e <= s) return false;
+  try { JSON.parse(c.slice(s, e + 1)); return true; } catch (er) { return false; }
 }
-
 async function generate(prompt, maxTokens) {
-  const payload = {
-    contents: [{ role: "user", parts: [{ text: prompt }] }],
-    generationConfig: { temperature: 0.7, maxOutputTokens: maxTokens },
-  };
-  const order = process.env.GEMINI_MODEL ? [process.env.GEMINI_MODEL]
-    : cachedModel ? [cachedModel, ...CANDIDATES.filter((m) => m !== cachedModel)] : CANDIDATES;
-  let lastDetail = "", anyBusy = false;
-  for (const model of order) {
-    const g = await callModel(model, payload);
-    if (g.kind === "ok") { cachedModel = g.model; return { ok: true, text: g.text }; }
-    if (g.kind === "busy") { anyBusy = true; continue; }
-    lastDetail = g.detail || g.kind;
-    if (g.kind === "notfound") continue;
-    break;
+  const wantsJson = /valid JSON/i.test(prompt);
+  const once = (tokens) => generateText({ system: "Follow the user's instructions exactly.", user: prompt, temperature: 0.7, maxOutputTokens: tokens, timeoutMs: 40000,
+    ...(wantsJson ? { generationExtras: { responseMimeType: "application/json" } } : {}) });
+  let g = await once(maxTokens);
+  if (g.ok && (g.truncated || (wantsJson && !jsonOk(g.text)))) {
+    const g2 = await once(Math.min(8192, maxTokens * 2));
+    if (g2.ok && !g2.truncated && (!wantsJson || jsonOk(g2.text))) g = g2;
+    else if (wantsJson && !jsonOk(g.text)) return { error: "the AI's answer wasn't in the expected format" };
   }
-  if (anyBusy) return { busy: true };
-  return { error: lastDetail || "no available model" };
+  return g;
 }
 
 export default async function handler(req, res) {
@@ -82,7 +65,9 @@ export default async function handler(req, res) {
     logUserIp(u.user.id, ip);
 
     const g = await generate(prompt, maxTokens);
-    if (g.busy) return res.status(503).json({ error: "The AI is busy right now. Please try again in a moment." });
+    try { await logAiTxn(supabaseAdmin, { userId: u.user.id, kind: "generate", g }); } catch (e) {}
+    if (g.busy) return res.status(503).json({ error: "The AI is busy right now. Please try again in a moment.", busy: true });
+    if (g.timeout) return res.status(504).json({ error: "That took too long — please try again.", timeout: true });
     if (!g.ok) return res.status(502).json({ error: "Could not generate a response. Please try again." });
     return res.status(200).json({ text: g.text });
   } catch (e) {

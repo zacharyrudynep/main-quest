@@ -32,13 +32,15 @@ async function processInterviewJob(jobId, ctx) {
     const sys = "You are an expert game-industry career coach preparing a candidate for a specific interview. Produce a focused, practical interview prep guide in clean markdown with clear section headers. Include: (1) a short profile of the company and what they are known for; (2) 6-10 likely interview questions for THIS role, each with a concise suggested angle/approach tailored to a game-industry candidate; (3) role-specific technical or portfolio topics to review; (4) smart questions the candidate should ask the interviewer; (5) general game-industry interview tips. If the provided company website text mentions their hiring or interview process, incorporate it explicitly and call it out. Be specific and useful, but never invent facts about the company you cannot support.";
     const prompt = `Role: ${title}\nCompany: ${company}\nLocation: ${location || "n/a"}\nKey requirements: ${requirements || "n/a"}\n\nCompany website text (may be empty or irrelevant):\n"""${siteText || "(none available)"}"""\n\nWrite the interview prep guide now.`;
 
-    const g = await generateText({ system: sys, user: prompt, temperature: 0.6, maxOutputTokens: 2600, timeoutMs: 55000 });
+    const g = await generateText({ system: sys, user: prompt, temperature: 0.6, maxOutputTokens: 8192, timeoutMs: 55000 });
     await logAiTxn(supabaseAdmin, { userId: uid, kind: "interview", g });
-    if (!g.ok) { await setJobError(jobId, aiErrText(g)); return; }
+    if (!g.ok) { await setJobError(jobId, aiErrText(g) + " Nothing was used up."); return; }
     const prep = g.text.trim();
+    if (prep.length < 200) { await setJobError(jobId, "The AI returned an incomplete guide — nothing was used up. Please try again."); return; }
 
     try { await supabaseAdmin.from("interview_preps").upsert({ user_id: uid, job_key: jobKey, company, title, location, url, prep_text: prep }, { onConflict: "user_id,job_key" }); } catch (e) {}
-    try { if (usingFree) await consumeFreeCredit(supabaseAdmin, uid); else if (!unlimited) await supabaseAdmin.from("ai_usage").upsert({ user_id: uid, month, count: used + 1 }, { onConflict: "user_id,month" }); } catch (e) {}
+    // A guide that was cut off before the end is kept (it's still useful) but not charged.
+    if (!g.truncated) try { if (usingFree) await consumeFreeCredit(supabaseAdmin, uid); else if (!unlimited) await supabaseAdmin.from("ai_usage").upsert({ user_id: uid, month, count: used + 1 }, { onConflict: "user_id,month" }); } catch (e) {}
     await supabaseAdmin.from("ai_jobs").update({ status: "done", result: {}, error: null, updated_at: nowIso() }).eq("id", jobId);
   } catch (e) {
     await setJobError(jobId, "Something went wrong.");

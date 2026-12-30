@@ -83,14 +83,16 @@ export default async function handler(req, res) {
     // The guide was truncating because the model's internal "thinking" ate the output
     // budget. Rather than disable thinking (a config some Flash models reject), just give a
     // high ceiling so thinking AND the full guide both fit.
-    const g = await streamText({ system: sys, user: prompt, temperature: 0.6, maxOutputTokens: 8192, timeoutMs: 60000, onChunk: (d) => send("delta", { t: d }) });
+    const g = await streamText({ system: sys, user: prompt, temperature: 0.6, maxOutputTokens: 8192, timeoutMs: 60000, onChunk: (d) => send("delta", { t: d }), onReset: () => send("reset", {}) });
     try { await logAiTxn(supabaseAdmin, { userId: uid, kind: "interview", g }); } catch (e) {}
-    if (!g.ok) { send("error", { error: aiErrText(g) }); return res.end(); }
+    if (!g.ok) { send("error", { error: aiErrText(g) + " Nothing was used up." }); return res.end(); }
 
     const prep = g.text.trim();
+    if (prep.length < 200) { send("error", { error: "The AI returned an incomplete guide — nothing was used up. Please try again." }); return res.end(); }
     try { await supabaseAdmin.from("interview_preps").upsert({ user_id: uid, job_key: jobKey, company, title, location, url, prep_text: prep }, { onConflict: "user_id,job_key" }); } catch (e) {}
-    try { if (usingFree) await consumeFreeCredit(supabaseAdmin, uid); else if (!unlimited) await supabaseAdmin.from("ai_usage").upsert({ user_id: uid, month, count: used + 1 }, { onConflict: "user_id,month" }); } catch (e) {}
-    send("done", { ok: true });
+    // A guide cut off before the end is kept (still useful) but not charged.
+    if (!g.truncated) try { if (usingFree) await consumeFreeCredit(supabaseAdmin, uid); else if (!unlimited) await supabaseAdmin.from("ai_usage").upsert({ user_id: uid, month, count: used + 1 }, { onConflict: "user_id,month" }); } catch (e) {}
+    send("done", { ok: true, ...(g.truncated ? { free: true } : {}) });
     return res.end();
   } catch (e) {
     // If headers were already sent (streaming), end with an SSE error; otherwise JSON.

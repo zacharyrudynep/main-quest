@@ -779,12 +779,43 @@ const TOS_VERSION = "2026-08-27";
 
 const PROVIDER_LABELS={gmail:"Gmail",outlook:"Outlook",yahoo:"Yahoo Mail",proton:"ProtonMail",icloud:"iCloud Mail"};
 
+// ── AI requests that survive hiccups ──
+// Adds a requestId to the JSON body and retries (same id, up to 3 tries) after a timeout,
+// a dropped connection, or a "busy"/"try again" answer. The server remembers a finished
+// result under that id, so a retry never generates — or charges — twice.
+async function aiFetch(url,init={}){
+  let body=init.body;
+  const rid=(typeof crypto!=="undefined"&&crypto.randomUUID)?crypto.randomUUID():(Date.now().toString(36)+Math.random().toString(36).slice(2));
+  try{ const o=JSON.parse(body||"{}"); if(o&&typeof o==="object"&&!Array.isArray(o)){ if(!o.requestId)o.requestId=rid; body=JSON.stringify(o); } }catch(e){}
+  let last=null;
+  for(let i=0;i<3;i++){
+    const ctl=new AbortController(); const t=setTimeout(()=>ctl.abort(),110000);
+    try{
+      const r=await fetch(url,{...init,body,signal:init.signal||ctl.signal});
+      clearTimeout(t);
+      if(r.status===429||r.status>=502){
+        const j=await r.clone().json().catch(()=>({}));
+        const again=r.status===429?!!j.busy:(r.status!==502||!!j.retryable||!j.error||/busy|took too long|try again/i.test(j.error));
+        if(again&&i<2){ last=r; await new Promise(z=>setTimeout(z,1500*(i+1))); continue; }
+      }
+      return r;
+    }catch(e){
+      clearTimeout(t);
+      if(init.signal&&init.signal.aborted)throw e;
+      last=e; if(i<2){ await new Promise(z=>setTimeout(z,1500*(i+1))); continue; }
+      throw e;
+    }
+  }
+  if(last&&typeof last.status==="number")return last;
+  throw last||new Error("AI request failed");
+}
+
 // ── GEMINI AI HELPER — free, no credit card. Get key at aistudio.google.com ──
 async function callAI(prompt,maxTokens=2000){
   let token="";
   try{ const { data:sess }=await supabase.auth.getSession(); token=sess&&sess.session&&sess.session.access_token||""; }catch(e){}
   if(!token)throw new Error("Please sign in to use AI features.");
-  const res=await fetch("/api/ai/generate",{method:"POST",headers:{"Content-Type":"application/json",Authorization:`Bearer ${token}`},body:JSON.stringify({prompt,maxTokens})});
+  const res=await aiFetch("/api/ai/generate",{method:"POST",headers:{"Content-Type":"application/json",Authorization:`Bearer ${token}`},body:JSON.stringify({prompt,maxTokens})});
   const data=await res.json().catch(()=>({}));
   if(!res.ok)throw new Error(data?.error||`AI error ${res.status}. Please try again.`);
   return data.text||"";
@@ -1482,21 +1513,21 @@ function JobAlertManager({alerts,onSave,isPremium,isAdmin,companyOptions,locatio
       </div>}
       {atAlertLimit
         ?<div style={{textAlign:"center",padding:"11px",background:"rgba(201,168,76,.05)",border:"1px dashed rgba(201,168,76,.25)",borderRadius:10,fontSize:11,color:"rgba(244,237,216,.5)",fontFamily:"'Cinzel',serif"}}>You've reached the maximum of 10 job alerts. Delete one to add another.</div>
-        :<button onClick={start} style={{display:"flex",alignItems:"center",justifyContent:"center",gap:7,width:"100%",background:"rgba(201,168,76,.06)",border:"1px dashed rgba(201,168,76,.35)",color:"#f0d080",cursor:"pointer",borderRadius:10,padding:"11px",fontSize:12,fontWeight:700,fontFamily:"'Cinzel',serif",letterSpacing:.5}}><span style={{fontSize:16,lineHeight:1}}>+</span> Create job alert</button>}
+        :<button data-tour="ja-add" onClick={start} style={{display:"flex",alignItems:"center",justifyContent:"center",gap:7,width:"100%",background:"rgba(201,168,76,.06)",border:"1px dashed rgba(201,168,76,.35)",color:"#f0d080",cursor:"pointer",borderRadius:10,padding:"11px",fontSize:12,fontWeight:700,fontFamily:"'Cinzel',serif",letterSpacing:.5}}><span style={{fontSize:16,lineHeight:1}}>+</span> Create job alert</button>}
     </div>
   );
   return <div style={{marginBottom:16}}>
     <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:10}}>
-      <span style={{fontSize:11,color:"rgba(201,168,76,.7)",textTransform:"uppercase",letterSpacing:.8,fontFamily:"'Cinzel',serif"}}>Specific Job Alerts</span>
+      <span style={{fontSize:11,color:"rgba(201,168,76,.7)",textTransform:"uppercase",letterSpacing:.8,fontFamily:"'Cinzel',serif"}}>Specific Job Alerts</span><TourAnchor id="job-alerts"/>
       <span style={{display:"flex",alignItems:"center",gap:3,background:"linear-gradient(135deg,rgba(201,168,76,.18),rgba(232,97,58,.1))",border:"1px solid rgba(201,168,76,.4)",color:"#f0d080",borderRadius:20,fontSize:8,padding:"2px 8px",fontFamily:"'Cinzel',serif",fontWeight:800,letterSpacing:.5}}>✦ PREMIUM</span>
     </div>
     <div style={{position:"relative",minHeight:isPremium?undefined:150}}>
-      <div style={{opacity:isPremium?1:.3,pointerEvents:isPremium?"auto":"none",filter:isPremium?"none":"grayscale(.3)"}}>{content}</div>
-      {!isPremium&&<div style={{position:"absolute",inset:0,display:"flex",alignItems:"center",justifyContent:"center",padding:6}}>
+      <div data-tour="ja-content" className={isPremium?undefined:"mq-locked-preview"} style={{opacity:isPremium?1:.3,pointerEvents:isPremium?"auto":"none",filter:isPremium?"none":"grayscale(.3)"}}>{content}</div>
+      {!isPremium&&<div className="mq-lock-card" style={{position:"absolute",inset:0,display:"flex",alignItems:"center",justifyContent:"center",padding:6}}>
         <div style={{display:"flex",flexDirection:"column",alignItems:"center",gap:5,background:"rgba(16,10,22,.94)",border:"1px solid rgba(201,168,76,.35)",borderRadius:10,padding:"12px 15px",maxWidth:230,textAlign:"center",boxShadow:"0 16px 50px rgba(0,0,0,.6)"}}>
           <I.Lock s={18} c="#c9a84c"/>
           <div style={{fontFamily:"'Cinzel',serif",fontSize:11.5,fontWeight:700,color:"#f0d080"}}>Premium Feature</div>
-          <div style={{fontSize:10,color:"rgba(244,237,216,.55)",lineHeight:1.4}}>Upgrade for targeted job alerts by role, company &amp; location.</div><UpgradeLink label="Upgrade now" size={10.5} mt={2}/>
+          <div style={{fontSize:10,color:"rgba(244,237,216,.55)",lineHeight:1.4}}>Upgrade for targeted job alerts by role, company &amp; location.</div><UpgradeLink label="Upgrade now" size={10.5} mt={2}/><TourButton id="job-alerts"/>
         </div>
       </div>}
     </div>
@@ -2568,7 +2599,7 @@ function EmailTemplateTab({profile,upd,canAI}){
     try{
       const { data }=await supabase.auth.getSession();
       const tk=data&&data.session&&data.session.access_token;
-      const r=await fetch("/api/ai/email-template",{method:"POST",headers:{"Content-Type":"application/json",Authorization:`Bearer ${tk}`},body:JSON.stringify({name:profile.name||""})});
+      const r=await aiFetch("/api/ai/email-template",{method:"POST",headers:{"Content-Type":"application/json",Authorization:`Bearer ${tk}`},body:JSON.stringify({name:profile.name||""})});
       const j=await r.json().catch(()=>({}));
       if(r.ok&&j.text){
         const map=[]; const conv=j.text.replace(/\{(company|position)\}/gi,(m,k)=>{ map.push(k.toLowerCase()); return "[x]"; });
@@ -2616,20 +2647,20 @@ function EmailTemplateTab({profile,upd,canAI}){
       </div>
     </div>}
     {/* Preferred email provider (moved here from Links) */}
-    <div style={{marginBottom:16}}>
+    <div data-tour="tpl-provider" style={{marginBottom:16}}>
       <label style={lbl}>Preferred Email Provider</label>
       <p style={{fontSize:11,color:"rgba(244,237,216,.45)",marginBottom:8,lineHeight:1.4}}>When you Apply by Email, we'll open a pre-filled draft in this provider's web compose window.</p>
       <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:6}}>{[["gmail","Gmail"],["outlook","Outlook"],["yahoo","Yahoo Mail"],["icloud","iCloud Mail"],["default","Default Mail App"]].map(([id,label])=><button key={id} onClick={()=>upd("emailProvider",id)} style={{background:profile.emailProvider===id?"rgba(201,168,76,.15)":"rgba(244,237,216,.04)",border:`1px solid ${profile.emailProvider===id?"rgba(201,168,76,.4)":"rgba(244,237,216,.1)"}`,color:profile.emailProvider===id?"#f0d080":"rgba(244,237,216,.5)",cursor:"pointer",borderRadius:8,padding:"8px 12px",fontSize:12,fontFamily:"'Cinzel',serif",display:"flex",alignItems:"center",gap:6,justifyContent:"center"}}>{profile.emailProvider===id&&<I.Check s={11} c="#0a0608"/>}{label}</button>)}</div>
     </div>
     <p style={{fontSize:12,color:"rgba(244,237,216,.5)",fontStyle:"italic",marginBottom:14,lineHeight:1.5}}>Write/paste your email template below. Type <strong style={{color:"#c9a84c"}}>[x]</strong> anywhere you want auto-filled info. A dropdown appears for each [x] so you can assign it to a value like Company Name, Position Title, or one of your links. When you Apply by Email, the [x]'s are filled in from that job.</p>
-    <div style={{marginBottom:14}}>
-      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap",marginBottom:6}}><label style={{...lbl,marginBottom:0}}>Email Template</label><button onClick={generateTemplate} disabled={gen||!canAI} title={canAI?"":"Premium feature"} style={{display:"inline-flex",alignItems:"center",gap:6,background:(gen||!canAI)?"rgba(201,168,76,.08)":"linear-gradient(135deg,#c9a84c,#e8613a)",border:"none",color:(gen||!canAI)?"#c9a84c":"#0a0608",borderRadius:8,padding:"6px 13px",fontSize:11,fontWeight:800,cursor:(gen||!canAI)?"default":"pointer",fontFamily:"'Cinzel',serif",letterSpacing:.3,opacity:(gen||!canAI)?.6:1}}>{gen?"Generating…":canAI?"✦ Generate with AI":"✦ Generate (Premium)"}</button></div>
+    <div data-tour="tpl-editor" style={{marginBottom:14}}>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap",marginBottom:6}}><label style={{...lbl,marginBottom:0}}>Email Template<TourAnchor id="email-template"/></label><button data-tour="tpl-ai" onClick={generateTemplate} disabled={gen||!canAI} title={canAI?"":"Premium feature"} style={{display:"inline-flex",alignItems:"center",gap:6,background:(gen||!canAI)?"rgba(201,168,76,.08)":"linear-gradient(135deg,#c9a84c,#e8613a)",border:"none",color:(gen||!canAI)?"#c9a84c":"#0a0608",borderRadius:8,padding:"6px 13px",fontSize:11,fontWeight:800,cursor:(gen||!canAI)?"default":"pointer",fontFamily:"'Cinzel',serif",letterSpacing:.3,opacity:(gen||!canAI)?.6:1}}>{gen?"Generating…":canAI?"✦ Generate with AI":"✦ Generate (Premium)"}</button></div>
       {gen?<div style={{...inp,minHeight:160,lineHeight:1.5,display:"flex",flexDirection:"column",justifyContent:"center",gap:9}}>
         <div style={{fontSize:11.5,color:"#f0d080",fontFamily:"'Cinzel',serif",display:"flex",alignItems:"center",gap:8,marginBottom:4}}><span style={{width:8,height:8,borderRadius:"50%",background:"#c9a84c",animation:"pnew 1.1s ease-in-out infinite"}}/>Writing your template…</div>
         {["92%","85%","60%","78%","40%"].map((w,i)=><div key={i} style={{height:9,width:w,borderRadius:5,background:"rgba(244,237,216,.08)",animation:"mqskel 1.3s ease-in-out infinite",animationDelay:`${i*0.12}s`}}/>)}
       </div>:<textarea style={{...inp,minHeight:160,resize:"vertical",lineHeight:1.5}} value={text} onChange={e=>upd("emailTemplate",e.target.value)} placeholder={"Dear [x] Hiring Team,\n\nI'm excited to apply for the [x] role at [x]. ..."}/>}
     </div>
-    {placeholderCount>0&&<div style={{marginBottom:14}}>
+    {placeholderCount>0&&<div data-tour="tpl-map" style={{marginBottom:14}}>
       <label style={lbl}>Assign each [x] ({placeholderCount} found)</label>
       <div style={{display:"flex",flexDirection:"column",gap:8}}>
         {Array.from({length:placeholderCount}).map((_,i)=>
@@ -2643,7 +2674,7 @@ function EmailTemplateTab({profile,upd,canAI}){
         )}
       </div>
     </div>}
-    {text&&<div>
+    {text&&<div data-tour="tpl-preview">
       <label style={lbl}>Preview</label>
       <div style={{background:"rgba(201,168,76,.03)",border:"1px solid rgba(201,168,76,.1)",borderRadius:8,padding:12,fontSize:12,color:"rgba(244,237,216,.65)",whiteSpace:"pre-wrap",lineHeight:1.5}}>{preview}</div>
     </div>}
@@ -3202,13 +3233,14 @@ function AccountPanel({user,onClose,onUpdate,onLogout,onUpgrade,onPatch,initialT
           <button onClick={()=>upd("customLinks",[...(p.customLinks||[]),{id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),label:"",url:""}])} style={{display:"flex",alignItems:"center",justifyContent:"center",gap:7,width:"100%",background:"rgba(201,168,76,.06)",border:"1px dashed rgba(201,168,76,.35)",color:"#f0d080",cursor:"pointer",borderRadius:10,padding:"11px",fontSize:12,fontWeight:700,fontFamily:"'Cinzel',serif",letterSpacing:.5,marginTop:2}}><span style={{fontSize:17,lineHeight:1}}>+</span> Add another website</button>
         </div>}
         {tab==="template"&&(premium&&!(premium.isAdmin||planRank(premium.plan)>=1)?<div style={{position:"relative",minHeight:320}}>
-          <div style={{opacity:.28,pointerEvents:"none",filter:"grayscale(.3)"}}><EmailTemplateTab profile={p} upd={upd}/></div>
-          <div style={{position:"absolute",inset:0,display:"flex",alignItems:"flex-start",justifyContent:"center",paddingTop:70}}>
+          <div className="mq-locked-preview" style={{opacity:.28,pointerEvents:"none",filter:"grayscale(.3)"}}><EmailTemplateTab profile={p} upd={upd}/></div>
+          <div className="mq-lock-card" style={{position:"absolute",inset:0,display:"flex",alignItems:"flex-start",justifyContent:"center",paddingTop:70}}>
             <div style={{display:"flex",flexDirection:"column",alignItems:"center",gap:7,background:"rgba(16,10,22,.95)",border:"1px solid rgba(201,168,76,.35)",borderRadius:12,padding:"20px 24px",maxWidth:290,textAlign:"center",boxShadow:"0 16px 50px rgba(0,0,0,.6)"}}>
               <I.Lock s={24} c="#c9a84c"/>
               <div style={{fontFamily:"'Cinzel',serif",fontSize:14,fontWeight:700,color:"#f0d080"}}>Plus Feature</div>
               <div style={{fontSize:11.5,color:"rgba(244,237,216,.55)",lineHeight:1.5}}>Save a reusable email template that auto-fills the right details for every job you apply to.</div>
               <UpgradeLink label="Upgrade now" mt={4}/>
+              <TourButton id="email-template"/>
             </div>
           </div>
         </div>:<EmailTemplateTab profile={p} upd={upd} canAI={!!(premium&&(premium.isPremium||premium.isAdmin))}/>)}
@@ -3845,7 +3877,7 @@ function TailorResume({job,profile,missingSkills,wide}){
       const {data}=await supabase.auth.getSession();
       const token=data&&data.session&&data.session.access_token;
       if(!token){setErr("Please sign in.");setBusy(false);return;}
-      const r=await fetch("/api/ai/tailor-resume",{method:"POST",headers:{"Content-Type":"application/json",Authorization:`Bearer ${token}`},body:JSON.stringify({resumeText:profile.resumeText,keywords:[...sel],job:{title:job.title,company:job.company,location:job.location||"",url:job.url||"",requirements:job.requirements,responsibilities:job.responsibilities}})});
+      const r=await aiFetch("/api/ai/tailor-resume",{method:"POST",headers:{"Content-Type":"application/json",Authorization:`Bearer ${token}`},body:JSON.stringify({resumeText:profile.resumeText,keywords:[...sel],job:{title:job.title,company:job.company,location:job.location||"",url:job.url||"",requirements:job.requirements,responsibilities:job.responsibilities}})});
       const j=await r.json().catch(()=>({}));
       if(r.status===202&&j.jobId){ if(typeof j.remaining==="number")setRemaining(j.remaining); try{window.dispatchEvent(new Event("mq-ai-job-started"));}catch(e){} pollJob(j.jobId); return; }
       if(!r.ok){setErr(j.error||"Something went wrong. Try again.");setBusy(false);return;}
@@ -3863,13 +3895,13 @@ function TailorResume({job,profile,missingSkills,wide}){
   const chip=(k)=>{const on=sel.has(k);return <button key={k} onClick={()=>setSel(s=>{const n=new Set(s);on?n.delete(k):n.add(k);return n;})} style={{background:on?"rgba(126,207,179,.16)":"rgba(224,90,58,.08)",border:`1px solid ${on?"rgba(126,207,179,.5)":"rgba(224,90,58,.3)"}`,color:on?"#7ecfb3":"#e0705a",borderRadius:12,fontSize:10,padding:"3px 9px",cursor:"pointer",fontFamily:"inherit"}}>{on?"✓ ":""}{k}</button>;};
   const primaryBtn={width:"100%",background:"linear-gradient(135deg,#c9a84c,#e8613a)",border:"none",color:"#0a0608",borderRadius:9,padding:"9px 12px",fontSize:11.5,fontWeight:800,fontFamily:"'Cinzel',serif",letterSpacing:.4,cursor:"pointer"};
   return <div style={{marginTop:14,paddingTop:14,borderTop:"1px solid rgba(201,168,76,.15)"}}>
-    {!open&&!md&&<button onClick={()=>setOpen(true)} style={primaryBtn}>✦ Tailor my resume for this role</button>}
+    {!open&&!md&&<div style={{display:"flex",alignItems:"center",gap:6}}><button data-tour="tr-open" onClick={()=>setOpen(true)} style={primaryBtn}>✦ Tailor my resume for this role</button><TourAnchor id="resume-tailor"/></div>}
     {open&&!md&&<div>
       <div style={{fontSize:10.5,color:"#f0d080",fontFamily:"'Cinzel',serif",marginBottom:8,lineHeight:1.5}}>Pick keywords to weave in — the AI only uses ones your real experience can honestly support:</div>
-      {kws.length?<div style={{display:"flex",flexWrap:"wrap",gap:5,marginBottom:12}}>{kws.map(chip)}</div>:<div style={{fontSize:10,color:"rgba(244,237,216,.4)",marginBottom:12}}>No missing keywords — your resume already covers this role well.</div>}
+      {kws.length?<div data-tour="tr-keywords" style={{display:"flex",flexWrap:"wrap",gap:5,marginBottom:12}}>{kws.map(chip)}</div>:<div style={{fontSize:10,color:"rgba(244,237,216,.4)",marginBottom:12}}>No missing keywords — your resume already covers this role well.</div>}
       {err&&<div style={{color:"#e0705a",fontSize:10.5,marginBottom:8}}>{err}</div>}
       {remaining===0&&<div style={{fontSize:10,color:"#e0705a",lineHeight:1.4,marginBottom:6}}>You've used all your monthly AI credits — resets on the 1st.</div>}
-      <button onClick={run} disabled={busy||sel.size===0||remaining===0} style={{...primaryBtn,position:"relative",opacity:(busy||sel.size===0||remaining===0)?.5:1,cursor:(busy||sel.size===0||remaining===0)?"default":"pointer"}}>{busy?<span style={{display:"inline-flex",alignItems:"center",gap:8,justifyContent:"center"}}><span style={{width:13,height:13,borderRadius:"50%",border:"2px solid rgba(10,6,8,.35)",borderTopColor:"#0a0608",animation:"mqspin .7s linear infinite",display:"inline-block"}}/>Tailoring your resume…</span>:<>{`Tailor with AI${sel.size?` (${sel.size})`:""}`}{remaining!==null&&remaining>0&&<span style={{position:"absolute",right:10,top:"50%",transform:"translateY(-50%)",display:"inline-flex",alignItems:"center",gap:1,fontSize:9.5,fontWeight:800,opacity:.85}}><svg width="9" height="9" viewBox="0 0 24 24" fill="#0a0608"><path d="M13 2L4 14h6l-1 8 10-12h-6l0-8z"/></svg>-1</span>}</>}</button>
+      <button data-tour="tr-run" onClick={run} disabled={busy||sel.size===0||remaining===0} style={{...primaryBtn,position:"relative",opacity:(busy||sel.size===0||remaining===0)?.5:1,cursor:(busy||sel.size===0||remaining===0)?"default":"pointer"}}>{busy?<span style={{display:"inline-flex",alignItems:"center",gap:8,justifyContent:"center"}}><span style={{width:13,height:13,borderRadius:"50%",border:"2px solid rgba(10,6,8,.35)",borderTopColor:"#0a0608",animation:"mqspin .7s linear infinite",display:"inline-block"}}/>Tailoring your resume…</span>:<>{`Tailor with AI${sel.size?` (${sel.size})`:""}`}{remaining!==null&&remaining>0&&<span style={{position:"absolute",right:10,top:"50%",transform:"translateY(-50%)",display:"inline-flex",alignItems:"center",gap:1,fontSize:9.5,fontWeight:800,opacity:.85}}><svg width="9" height="9" viewBox="0 0 24 24" fill="#0a0608"><path d="M13 2L4 14h6l-1 8 10-12h-6l0-8z"/></svg>-1</span>}</>}</button>
       {busy&&<div style={{fontSize:11,color:"rgba(244,237,216,.55)",textAlign:"center",marginTop:8,lineHeight:1.5,fontStyle:"italic"}}>You can keep browsing while this runs — your tailored resume saves to Generated Resumes automatically, and the Saved tab pulses when it’s ready.</div>}
       {busy&&<div style={{marginTop:12,background:"rgba(0,0,0,.22)",border:"1px solid rgba(201,168,76,.12)",borderRadius:8,padding:"11px 12px"}}>
         {[0,1,2].map(s=><div key={s} style={{marginBottom:s<2?14:0}}>
@@ -3915,7 +3947,7 @@ function ScoreBreakdownPanel({job,profile,isPlus,isPremium,onClose,inline}){
       <div style={{textAlign:"center",padding:"24px 10px"}}>
         <div style={{display:"flex",justifyContent:"center",marginBottom:10}}><I.Lock s={26} c="#c9a84c"/></div>
         <div style={{fontFamily:"'Cinzel',serif",fontSize:13,fontWeight:700,color:"#f0d080",marginBottom:6}}>Plus Feature</div>
-        <div style={{fontSize:11.5,color:"rgba(244,237,216,.55)",lineHeight:1.5}}>Upgrade to Plus to see your full match breakdown — which skills and keywords you're missing, and how to improve for this role.</div><div style={{marginTop:9}}><UpgradeLink label="Upgrade now"/></div>
+        <div style={{fontSize:11.5,color:"rgba(244,237,216,.55)",lineHeight:1.5}}>Upgrade to Plus to see your full match breakdown — which skills and keywords you're missing, and how to improve for this role.</div><div style={{marginTop:9}}><UpgradeLink label="Upgrade now"/></div><TourButton id="match-breakdown"/>
       </div>
     : !match ?
       <div style={{fontSize:12,color:"rgba(244,237,216,.55)",lineHeight:1.6,padding:"10px 0"}}>Add more to your profile — Key Skills, Experience Level, and Work History — to see how you match this role.</div>
@@ -3925,14 +3957,14 @@ function ScoreBreakdownPanel({job,profile,isPlus,isPremium,onClose,inline}){
           <span style={{fontFamily:"'Cinzel',serif",fontSize:13,fontWeight:700,color:scoreColor}}>{match.rating}</span>
           <span><span style={{fontSize:26,fontWeight:800,color:scoreColor,fontFamily:"'Cinzel',serif"}}>{match.score.toFixed(1)}</span><span style={{fontSize:12,color:"rgba(244,237,216,.4)"}}> / 10</span></span>
         </div>
-        <div style={{fontSize:9,color:"rgba(201,168,76,.7)",textTransform:"uppercase",letterSpacing:.6,fontFamily:"'Cinzel',serif",marginBottom:9}}>Factors</div>
-        <div style={{display:"flex",flexDirection:"column",gap:10,marginBottom:16}}>
+        <div style={{fontSize:9,color:"rgba(201,168,76,.7)",textTransform:"uppercase",letterSpacing:.6,fontFamily:"'Cinzel',serif",marginBottom:9}}>Factors<TourAnchor id="match-breakdown"/></div>
+        <div data-tour="mb-factors" style={{display:"flex",flexDirection:"column",gap:10,marginBottom:16}}>
           {match.factors.map(f=>{const fc=f.pct>=70?"#7ecfb3":f.pct>=45?"#c9a84c":"#e0863a";return <div key={f.name}>
             <div style={{display:"flex",justifyContent:"space-between",fontSize:11,color:"rgba(244,237,216,.75)",marginBottom:3}}><span>{f.name} <span style={{opacity:.45,fontSize:9}}>· {f.weight}%</span></span><span style={{color:fc,fontWeight:700}}>{f.pct}%</span></div>
             <div style={{height:6,borderRadius:4,background:"rgba(244,237,216,.1)",overflow:"hidden"}}><div style={{height:"100%",width:`${Math.max(2,f.pct)}%`,background:fc,borderRadius:4,transition:"width .3s"}}/></div>
           </div>;})}
         </div>
-        {(match.matchedSkills.length>0||match.missingSkills.length>0)&&<div style={{display:"flex",gap:10,marginBottom:16}}>
+        {(match.matchedSkills.length>0||match.missingSkills.length>0)&&<div data-tour="mb-skills" style={{display:"flex",gap:10,marginBottom:16}}>
           <div style={{flex:1,minWidth:0}}>
             <div style={{fontSize:9,color:"rgba(126,207,179,.9)",textTransform:"uppercase",letterSpacing:.6,fontFamily:"'Cinzel',serif",marginBottom:7}}>✓ Matching</div>
             {match.matchedSkills.length?<div style={{display:"flex",flexWrap:"wrap",gap:4}}>{match.matchedSkills.map(s=><span key={s} style={{background:"rgba(126,207,179,.12)",border:"1px solid rgba(126,207,179,.35)",color:"#7ecfb3",borderRadius:12,fontSize:10,padding:"2px 8px"}}>{s}</span>)}</div>:<div style={{fontSize:10,color:"rgba(244,237,216,.3)"}}>None yet</div>}
@@ -3942,12 +3974,12 @@ function ScoreBreakdownPanel({job,profile,isPlus,isPremium,onClose,inline}){
             {match.missingSkills.length?<div style={{display:"flex",flexWrap:"wrap",gap:4}}>{match.missingSkills.map(s=><span key={s} style={{background:"rgba(224,90,58,.1)",border:"1px solid rgba(224,90,58,.3)",color:"#e0705a",borderRadius:12,fontSize:10,padding:"2px 8px",textDecoration:"line-through"}}>{s}</span>)}</div>:<div style={{fontSize:10,color:"rgba(244,237,216,.3)"}}>None</div>}
           </div>
         </div>}
-        {match.notes.length>0&&<div style={{marginBottom:14}}>
+        {match.notes.length>0&&<div data-tour="mb-improve" style={{marginBottom:14}}>
           <div style={{fontSize:9,color:"rgba(201,168,76,.7)",textTransform:"uppercase",letterSpacing:.6,fontFamily:"'Cinzel',serif",marginBottom:8}}>How to Improve</div>
           {match.notes.map((n,i)=><div key={i} style={{display:"flex",gap:7,fontSize:11.5,color:"rgba(244,237,216,.65)",lineHeight:1.5,marginBottom:8}}><span style={{color:"#c9a84c",flexShrink:0}}>›</span><span>{n}</span></div>)}
         </div>}
         <div style={{fontSize:10,color:"rgba(244,237,216,.35)",lineHeight:1.5,borderTop:"1px solid rgba(201,168,76,.1)",paddingTop:10}}>An estimate comparing your profile to this posting — one signal among many, not a guarantee. A lower score doesn't mean you shouldn't apply.</div>
-        {isPremium&&<TailorResume job={job} profile={profile} missingSkills={match.missingSkills} wide={true}/>}
+        {isPremium?<TailorResume job={job} profile={profile} missingSkills={match.missingSkills} wide={true}/>:<div style={{marginTop:14,paddingTop:12,borderTop:"1px solid rgba(201,168,76,.15)",textAlign:"center"}}><div style={{fontSize:11,color:"rgba(244,237,216,.55)",lineHeight:1.5}}><b style={{color:"#f0d080"}}>✦ AI resume tailoring</b> (Premium) rewrites your resume around this role's missing keywords.</div><TourButton id="resume-tailor"/></div>}
       </>
     }
   </div>;
@@ -4060,7 +4092,7 @@ const JobCard = memo(function JobCard({job,user,guest,onRequestLogin,onApplied,o
           try{
             const { data }=await supabase.auth.getSession();
             const tk=data&&data.session&&data.session.access_token;
-            const r=await fetch("/api/ai/email-company",{method:"POST",headers:{"Content-Type":"application/json",Authorization:`Bearer ${tk}`},body:JSON.stringify({company:job.company})});
+            const r=await aiFetch("/api/ai/email-company",{method:"POST",headers:{"Content-Type":"application/json",Authorization:`Bearer ${tk}`},body:JSON.stringify({company:job.company})});
             const j=await r.json().catch(()=>({}));
             if(r.ok&&j.text){ blurb=j.text; }
             else { errMsg=(j&&j.error)||("Request failed ("+r.status+")"); console.error("email-company failed:",r.status,j); }
@@ -4217,7 +4249,7 @@ const JobCard = memo(function JobCard({job,user,guest,onRequestLogin,onApplied,o
           </div>}
           <div style={{fontSize:9.5,color:"rgba(244,237,216,.4)",lineHeight:1.45,borderTop:"1px solid rgba(201,168,76,.12)",paddingTop:8}}>An estimate comparing your profile to this posting — one signal among many, not a guarantee.</div>
           <TailorResume job={job} profile={user&&user.profile} missingSkills={match.missingSkills} wide={false}/>
-        </>:<div style={{textAlign:"center",padding:"6px 4px"}}><div style={{display:"flex",justifyContent:"center",marginBottom:8}}><I.Lock s={20} c="#c9a84c"/></div><div style={{fontFamily:"'Cinzel',serif",fontSize:12,fontWeight:700,color:"#f0d080",marginBottom:5}}>Premium Feature</div><div style={{fontSize:10,color:"rgba(244,237,216,.55)",lineHeight:1.5}}>Upgrade to see your full match breakdown and what to improve.</div><div style={{marginTop:8}}><UpgradeLink label="Upgrade now" size={11}/></div></div>):<div style={{fontSize:10.5,lineHeight:1.5,color:"rgba(244,237,216,.8)"}}>This compares the skills and experience in your profile to this job's listed requirements. It's a rough guide only — a lower score doesn't mean you shouldn't apply.</div>}
+        </>:<div style={{textAlign:"center",padding:"6px 4px"}}><div style={{display:"flex",justifyContent:"center",marginBottom:8}}><I.Lock s={20} c="#c9a84c"/></div><div style={{fontFamily:"'Cinzel',serif",fontSize:12,fontWeight:700,color:"#f0d080",marginBottom:5}}>Premium Feature</div><div style={{fontSize:10,color:"rgba(244,237,216,.55)",lineHeight:1.5}}>Upgrade to see your full match breakdown and what to improve.</div><div style={{marginTop:8}}><UpgradeLink label="Upgrade now" size={11}/></div><TourButton id="match-breakdown"/></div>):<div style={{fontSize:10.5,lineHeight:1.5,color:"rgba(244,237,216,.8)"}}>This compares the skills and experience in your profile to this job's listed requirements. It's a rough guide only — a lower score doesn't mean you shouldn't apply.</div>}
       </div>}
       {match?<>
         <div style={{fontSize:mobile?17:20,fontWeight:800,color:scoreColor,fontFamily:"'Cinzel',serif",lineHeight:1}}>{match.score.toFixed(1)}</div>
@@ -4730,6 +4762,7 @@ function InterviewPrepPanel({ job, onClose, onGenerated }){
           for(const ln of block.split("\n")){ if(ln.startsWith("event:"))ev=ln.slice(6).trim(); else if(ln.startsWith("data:"))dat+=ln.slice(5).trim(); }
           if(!dat)continue; let obj={}; try{obj=JSON.parse(dat);}catch(e){continue;}
           if(ev==="delta"){ acc+=obj.t||""; setText(acc); setSt("writing"); }
+          else if(ev==="reset"){ acc=""; setText(""); }
           else if(ev==="done"){ gotDone=true; }
           else if(ev==="error"){ gotError=obj.error||"Could not generate. Please try again."; }
         }
@@ -4757,9 +4790,10 @@ function InterviewPrepPanel({ job, onClose, onGenerated }){
     </div>
     {st==="loading"&&<div style={{padding:"30px 0",textAlign:"center",color:"rgba(244,237,216,.5)",fontFamily:"'Cinzel',serif"}}>Checking…</div>}
     {st==="empty"&&<div style={{padding:"6px 0"}}>
+      <div style={{display:"flex",justifyContent:"flex-end",marginBottom:4}}><TourAnchor id="interview-prep"/></div><TourButton id="interview-prep" block/>
       <p style={{fontSize:13,color:"rgba(244,237,216,.65)",lineHeight:1.6,marginBottom:14}}>Generate a tailored interview prep guide for this role — likely questions with suggested angles, company notes, topics to review, and questions to ask them. Uses one of your monthly AI interview preps and is saved here permanently.</p>
       {err&&<div style={{fontSize:12,color:"#e07060",marginBottom:10}}>{err}</div>}
-      <button onClick={gen} style={{width:"100%",background:"linear-gradient(135deg,#c9a84c,#e8613a)",border:"none",color:"#0a0608",borderRadius:10,padding:"12px",fontSize:13,fontWeight:800,cursor:"pointer",fontFamily:"'Cinzel',serif",letterSpacing:.3}}>✦ Generate Interview Prep</button>
+      <button data-tour="ip-gen" onClick={gen} style={{width:"100%",background:"linear-gradient(135deg,#c9a84c,#e8613a)",border:"none",color:"#0a0608",borderRadius:10,padding:"12px",fontSize:13,fontWeight:800,cursor:"pointer",fontFamily:"'Cinzel',serif",letterSpacing:.3}}>✦ Generate Interview Prep</button>
     </div>}
     {st==="generating"&&<div style={{padding:"8px 0"}}>
       <div style={{fontFamily:"'Cinzel',serif",color:"#f0d080",fontSize:13.5,marginBottom:3,display:"flex",alignItems:"center",gap:8}}><span style={{width:8,height:8,borderRadius:"50%",background:"#c9a84c",animation:"pnew 1.1s ease-in-out infinite"}}/>Preparing your interview prep…</div>
@@ -4786,6 +4820,134 @@ function InterviewPrepButton({ job, onOpen, prepKeys, markPrep }){
   // Seed the shared state on mount: if a prep already exists for this job, record it.
   useEffect(()=>{ let alive=true; (async()=>{ try{ const {data}=await supabase.auth.getSession(); const tk=data&&data.session&&data.session.access_token; if(!tk)return; const r=await fetch("/api/ai/interview-prep?jobKey="+encodeURIComponent(jk),{headers:{Authorization:`Bearer ${tk}`}}); const j=await r.json().catch(()=>({})); if(alive&&j.prep&&markPrep) markPrep(jk); }catch(e){} })(); return ()=>{alive=false;}; },[jk]);
   return <button onClick={()=>onOpen(job)} style={{display:"inline-flex",alignItems:"center",gap:5,background:"rgba(201,168,76,.07)",border:"1px solid rgba(201,168,76,.3)",color:"#c9a84c",borderRadius:8,padding:"6px 14px",fontSize:11,fontFamily:"'Cinzel',serif",fontWeight:700,letterSpacing:.3,cursor:"pointer"}}>{has?"✦ View Interview Prep":"✦ Generate Interview Prep"}</button>;
+}
+
+// ── FEATURE WALKTHROUGHS ─────────────────────────────────────────────────────
+// A spotlight tour for each Plus / Premium feature: the screen dims except the part
+// being explained, with a text bubble and Back / Next / Skip.
+//   • Features the user HAS: the tour plays once, automatically, the first time they open
+//     the feature (<TourAnchor/>), with a small "?" to replay it later.
+//   • Features ABOVE the user's tier: a "See how it works" button (<TourButton/>) starts it
+//     on request only, and the last step offers an (optional) upgrade.
+// Steps point at elements marked data-tour="…"; a step whose element isn't on screen shows
+// as a centered card instead, so a tour never breaks.
+const TOURS={
+  "email-template":{need:1,name:"Email templates",steps:[
+    {t:'[data-tour="tpl-provider"]',h:"Pick your email app",b:"When you use Apply by Email, Main Quest opens a ready-to-send draft in Gmail, Outlook, Yahoo, iCloud or your default mail app."},
+    {t:'[data-tour="tpl-editor"]',h:"Write it once",b:"Write your application email one time. Type [x] anywhere a detail should change from job to job — the studio's name, the role, your portfolio link."},
+    {t:'[data-tour="tpl-map"]',h:"Tell each [x] what to fill",b:"Every [x] gets a dropdown: Company, Position, your LinkedIn / portfolio links — or AI company info (Premium), a sentence about what that studio is known for."},
+    {t:'[data-tour="tpl-preview"]',h:"Check the preview",b:"See exactly how your email reads with sample details before anything is sent."},
+    {t:'[data-tour="tpl-ai"]',h:"Or let AI draft it (Premium)",b:"One click writes a professional template with the placeholders already in place. You're only charged when it works."},
+    {h:"Apply in seconds",b:"On any job that takes email applications, Apply by Email opens your filled-in draft — right studio, right role, right links, every time."},
+  ]},
+  "job-alerts":{need:1,name:"Targeted job alerts",steps:[
+    {t:'[data-tour="ja-content"]',h:"Alerts for exactly what you want",b:"Set alerts by role, seniority, location and studio — like “Senior Gameplay Programmer, remote or Montreal”."},
+    {t:'[data-tour="ja-add"]',h:"Add an alert",b:"Create an alert with any mix of criteria. Tick “Must match all criteria” when you only want postings that hit every one."},
+    {h:"Straight to your inbox",b:"New postings that match land in your Main Quest inbox as soon as they're found — so you can apply while the role is fresh."},
+  ]},
+  "match-breakdown":{need:1,name:"Match score breakdown",steps:[
+    {t:'[data-tour="mb-factors"]',h:"What drives your score",b:"Your match score split into its factors — skills, experience level, role fit and more — and how much each one counts."},
+    {t:'[data-tour="mb-skills"]',h:"Matching vs. missing",b:"Which of the job's skills your profile already shows, and which ones it's missing."},
+    {t:'[data-tour="mb-improve"]',h:"How to improve",b:"Concrete suggestions for this role: what to add to your profile or resume to raise your score."},
+    {h:"Use it before you apply",b:"Open the breakdown on any job to see where you stand and what to highlight in your application."},
+  ]},
+  "resume-tailor":{need:2,name:"AI resume tailoring",steps:[
+    {t:'[data-tour="tr-open"]',h:"Tailor your resume to this job",b:"From any job's match breakdown, start a version of your resume tuned to that posting."},
+    {t:'[data-tour="tr-keywords"]',h:"Pick the keywords",b:"Choose which missing keywords to work in. The AI only uses ones your real experience supports — it never invents skills, titles or dates."},
+    {t:'[data-tour="tr-run"]',h:"Get your tailored copy",b:"It rewrites inside your own .docx, keeping your formatting. Review the highlighted changes, edit anything, then download. You're only charged when it works."},
+    {h:"One resume per role, in seconds",b:"Send a version that speaks to each studio's requirements instead of one generic resume."},
+  ]},
+  "interview-prep":{need:2,name:"AI interview prep",steps:[
+    {t:'[data-tour="ip-gen"]',h:"A prep guide for this exact role",b:"Generate a guide built from the posting and the studio's own site — tuned to this company and this job."},
+    {h:"What's inside",b:"Likely interview questions with suggested angles, notes on the company, topics to brush up on, and smart questions to ask them. It's saved here permanently and you can download it."},
+  ]},
+};
+const TIER_NAMES=["Basic","Plus","Premium"];
+// App-level tier, shared with the tour pieces (set once the user's plan has loaded).
+const _mqTier={ready:false,rank:-1,uid:null,subs:new Set()};
+function _mqSetTier(t){ Object.assign(_mqTier,t); _mqTier.subs.forEach(f=>{try{f({..._mqTier});}catch(e){}}); }
+function useMqTier(){ const [t,setT]=useState({..._mqTier}); useEffect(()=>{ const f=(x)=>setT(x); _mqTier.subs.add(f); setT({..._mqTier}); return ()=>{_mqTier.subs.delete(f);}; },[]); return t; }
+// "Already seen" — kept in this browser AND on the account (best-effort), so it doesn't
+// replay on another device.
+const _tourSeenLocal=()=>{ try{ return JSON.parse(localStorage.getItem("mq_tours_seen")||"{}")||{}; }catch(e){ return {}; } };
+let _tourSeenServer=null;
+async function tourSeen(id){
+  if(_tourSeenLocal()[id])return true;
+  if(!_tourSeenServer&&_mqTier.uid){ try{ const {data}=await supabase.from("profiles").select("data").eq("id",_mqTier.uid).single(); _tourSeenServer=(data&&data.data&&data.data.toursSeen)||{}; }catch(e){ _tourSeenServer={}; } }
+  return !!(_tourSeenServer&&_tourSeenServer[id]);
+}
+async function markTourSeen(id){
+  try{ const m=_tourSeenLocal(); m[id]=Date.now(); localStorage.setItem("mq_tours_seen",JSON.stringify(m)); }catch(e){}
+  _tourSeenServer={...(_tourSeenServer||{}),[id]:Date.now()};
+  const uid=_mqTier.uid; if(!uid)return;
+  try{ const {data}=await supabase.from("profiles").select("data").eq("id",uid).single(); const d=(data&&data.data)||{}; await supabase.from("profiles").update({data:{...d,toursSeen:{...(d.toursSeen||{}),[id]:Date.now()}}}).eq("id",uid); }catch(e){}
+}
+const startTour=(id,locked)=>{ try{ window.dispatchEvent(new CustomEvent("mq-tour",{detail:{id,locked:!!locked}})); }catch(e){} };
+
+// Plays the tour once, automatically, for a feature the user has; shows a small "?" to replay.
+function TourAnchor({id}){
+  const tier=useMqTier(); const tour=TOURS[id];
+  const owned=!!tour&&tier.ready&&tier.rank>=tour.need;
+  useEffect(()=>{ if(!owned)return; let alive=true; const tm=setTimeout(async()=>{ if(alive&&!(await tourSeen(id))&&alive) startTour(id,false); },700); return ()=>{alive=false;clearTimeout(tm);}; },[owned,id]);
+  if(!owned)return null;
+  return <button onClick={(e)=>{e.stopPropagation();startTour(id,false);}} title={`How ${tour.name.toLowerCase()} works`} style={{display:"inline-flex",alignItems:"center",justifyContent:"center",width:18,height:18,borderRadius:"50%",border:"1px solid rgba(201,168,76,.45)",background:"rgba(201,168,76,.08)",color:"#f0d080",fontSize:10.5,fontWeight:800,cursor:"pointer",verticalAlign:"middle",marginLeft:6,padding:0,lineHeight:1,flexShrink:0}}>?</button>;
+}
+// "See how it works" for a feature above the user's tier (never starts on its own).
+function TourButton({id,block}){
+  const tier=useMqTier(); const tour=TOURS[id];
+  if(!tour||!tier.ready||tier.rank>=tour.need)return null;
+  return <button onClick={(e)=>{e.stopPropagation();e.preventDefault();startTour(id,true);}} style={{display:block?"flex":"inline-flex",alignItems:"center",justifyContent:"center",gap:6,margin:block?"0 0 12px":"6px auto 0",width:block?"100%":"auto",background:"rgba(201,168,76,.06)",border:"1px solid rgba(201,168,76,.35)",color:"#f0d080",borderRadius:20,padding:"6px 14px",fontSize:11,fontFamily:"'Cinzel',serif",fontWeight:700,cursor:"pointer",pointerEvents:"auto"}}>▶ See how it works</button>;
+}
+
+function FeatureTourHost(){
+  const mobile=useIsMobile();
+  const [run,setRun]=useState(null); // {id, locked, i}
+  const [box,setBox]=useState(null);
+  useEffect(()=>{ const on=(e)=>{ const d=e.detail||{}; if(TOURS[d.id])setRun({id:d.id,locked:!!d.locked,i:0}); }; window.addEventListener("mq-tour",on); return ()=>window.removeEventListener("mq-tour",on); },[]);
+  const tour=run&&TOURS[run.id];
+  const steps=tour?[...tour.steps,...(run.locked?[{upgrade:true,h:`Unlock ${tour.name}`,b:`${tour.name} ${tour.name.endsWith("s")?"are":"is"} part of ${TIER_NAMES[tour.need]}${tour.need===1?" (and Premium)":""}. Upgrade any time — or keep exploring for now.`}]:[])]:[];
+  const step=run&&steps[run.i];
+  // While a tour runs, lift the "locked" dimming so the real UI can be shown.
+  useEffect(()=>{ if(!run)return; document.body.setAttribute("data-mq-tour","1"); return ()=>document.body.removeAttribute("data-mq-tour"); },[!!run]);
+  // Follow the target element (it may scroll or animate into place).
+  useEffect(()=>{
+    if(!step){setBox(null);return;}
+    let first=true;
+    const find=()=>{ const el=step.t?document.querySelector(step.t):null; if(!el){setBox(null);return;} const r=el.getBoundingClientRect(); if(r.width<2||r.height<2){setBox(null);return;}
+      if(first){ first=false; if(r.top<70||r.bottom>window.innerHeight-40){ try{el.scrollIntoView({block:"center",behavior:"smooth"});}catch(e){} } }
+      setBox({x:r.left,y:r.top,w:r.width,h:r.height}); };
+    find(); const id=setInterval(find,250); window.addEventListener("resize",find); window.addEventListener("scroll",find,true);
+    return ()=>{clearInterval(id);window.removeEventListener("resize",find);window.removeEventListener("scroll",find,true);};
+  },[run&&run.id,run&&run.i]);
+  const finish=()=>{ if(run&&!run.locked)markTourSeen(run.id); setRun(null); };
+  useEffect(()=>{ if(!run)return; const k=(e)=>{ if(e.key==="Escape")finish(); else if(e.key==="ArrowRight"&&run.i<steps.length-1)setRun(r=>({...r,i:r.i+1})); else if(e.key==="ArrowLeft"&&run.i>0)setRun(r=>({...r,i:r.i-1})); }; window.addEventListener("keydown",k); return ()=>window.removeEventListener("keydown",k); });
+  if(!run||!step)return null;
+  const last=run.i===steps.length-1, pad=8;
+  const W=mobile?Math.min(window.innerWidth-24,340):320;
+  let bx,by;
+  if(box){ const below=box.y+box.h+pad+14, roomBelow=window.innerHeight-below;
+    by=roomBelow>190?below:Math.max(12,box.y-pad-14-190);
+    bx=Math.min(Math.max(12,box.x+box.w/2-W/2),window.innerWidth-W-12); }
+  const btn=(primary)=>({background:primary?"linear-gradient(135deg,#c9a84c,#e8613a)":"rgba(201,168,76,.08)",border:primary?"none":"1px solid rgba(201,168,76,.3)",color:primary?"#0a0608":"rgba(244,237,216,.75)",borderRadius:9,padding:"8px 14px",fontSize:12,fontWeight:800,fontFamily:"'Cinzel',serif",cursor:"pointer"});
+  return <div style={{position:"fixed",inset:0,zIndex:100000}} onClick={e=>e.stopPropagation()}>
+    <style>{`body[data-mq-tour] .mq-locked-preview{opacity:1!important;filter:none!important}body[data-mq-tour] .mq-lock-card{visibility:hidden}`}</style>
+    {box?<div style={{position:"fixed",left:box.x-pad,top:box.y-pad,width:box.w+pad*2,height:box.h+pad*2,borderRadius:12,boxShadow:"0 0 0 9999px rgba(4,3,6,.76), 0 0 0 2px #c9a84c, 0 0 30px rgba(201,168,76,.45)",transition:"all .28s cubic-bezier(.2,.8,.2,1)",pointerEvents:"none"}}/>
+      :<div style={{position:"fixed",inset:0,background:"rgba(4,3,6,.8)",backdropFilter:"blur(2px)"}}/>}
+    <div key={run.i} style={{position:"fixed",...(box?{left:bx,top:by}:{left:"50%",top:"50%",transform:"translate(-50%,-50%)"}),width:W,boxSizing:"border-box",background:"linear-gradient(160deg,#1c130c,#0c0709)",border:"1px solid rgba(201,168,76,.45)",borderRadius:14,padding:"16px 17px 14px",boxShadow:"0 24px 70px rgba(0,0,0,.7)",animation:"mqopen .22s ease-out"}}>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:6}}>
+        <span style={{fontSize:9.5,color:"rgba(201,168,76,.75)",textTransform:"uppercase",letterSpacing:1,fontFamily:"'Cinzel',serif"}}>{tour.name} · {run.i+1}/{steps.length}</span>
+        {!last&&<button onClick={finish} style={{background:"none",border:"none",color:"rgba(244,237,216,.45)",fontSize:11,cursor:"pointer",padding:0}}>Skip tour</button>}
+      </div>
+      <div style={{fontFamily:"'Cinzel',serif",fontSize:15,fontWeight:800,color:"#f0d080",marginBottom:6}}>{step.h}</div>
+      <div style={{fontSize:12.5,color:"rgba(244,237,216,.75)",lineHeight:1.55}}>{step.b}</div>
+      <div style={{display:"flex",gap:5,margin:"12px 0 10px"}}>{steps.map((_,k)=><span key={k} style={{height:4,flex:1,borderRadius:2,background:k<=run.i?"#c9a84c":"rgba(244,237,216,.12)"}}/>)}</div>
+      <div style={{display:"flex",justifyContent:"space-between",gap:8}}>
+        {run.i>0?<button onClick={()=>setRun(r=>({...r,i:r.i-1}))} style={btn(false)}>Back</button>:<span/>}
+        {step.upgrade?<div style={{display:"flex",gap:8}}><button onClick={finish} style={btn(false)}>Maybe later</button><button onClick={()=>{finish();try{openUpgrade();}catch(e){}}} style={btn(true)}>Upgrade to {TIER_NAMES[tour.need]}</button></div>
+          :<button onClick={()=>last?finish():setRun(r=>({...r,i:r.i+1}))} style={btn(true)}>{last?"Got it":"Next"}</button>}
+      </div>
+    </div>
+  </div>;
 }
 
 export default function App() {
@@ -5160,6 +5322,8 @@ export default function App() {
   const [appAdmin,setAppAdmin]=useState(false);
   const [appPlanFor,setAppPlanFor]=useState(null); // id of the user whose plan has loaded — the onboarding card waits for it
   const appIsPlus = appAdmin || appPremium || planRank(appPlan) >= 1; // Plus tier or above
+  // Share the loaded tier with the feature walkthroughs (they auto-play only for features you have).
+  useEffect(()=>{ const uid=user&&user.id; _mqSetTier({uid:uid||null,ready:!uid||appPlanFor===uid,rank:!uid?-1:(appAdmin||appPremium)?2:planRank(appPlan)}); },[user&&user.id,appPlanFor,appAdmin,appPremium,appPlan]);
   const appFreeCredits = (user && user.profile && Number(user.profile.freeAiCredits)) || 0;
   const onbStatus = onboardingComplete((user && user.profile) || {}, appIsPlus);
   useEffect(() => {
@@ -5867,6 +6031,7 @@ export default function App() {
     </header>
     {showAcct&&user&&<AccountPanel key={acctInitTab||"profile"} initialTab={acctInitTab} user={user} onClose={()=>{setShowAcct(false);setAcctInitTab(null);}} onUpdate={updateUser} onPatch={patchProfile} onLogout={logout} onUpgrade={()=>{setShowAcct(false);setShowUpgrade(true);}}/>}
     {showInbox&&<InboxPanel items={inbox} onClose={()=>setShowInbox(false)} onMarkRead={markInboxRead} onMarkAllRead={markAllInboxRead} onClear={clearInbox} onDismiss={dismissInboxItem} onOpenJob={openJobFromInbox} profile={user&&user.profile} onPatch={patchProfile} isPremium={appIsPlus} isAdmin={appAdmin} companyOptions={companyOptions} locationOptions={locationOptions}/>}
+    <FeatureTourHost/>
     {breakdownJob&&!mobile&&(tab==="jobs"||tab==="saved")&&<ScoreBreakdownPanel job={breakdownJob} profile={user&&user.profile} isPlus={appIsPlus} isPremium={appPremium} onClose={()=>setBreakdownJob(null)}/>}
     {showUpgrade&&<UpgradeModal user={user} plan={appPlan} onClose={()=>setShowUpgrade(false)}/>}
     {toast&&<div style={{position:"fixed",bottom:80,left:"50%",transform:"translateX(-50%)",zIndex:400,background:"rgba(18,10,12,.97)",border:"1px solid rgba(201,168,76,.4)",borderRadius:10,padding:"11px 18px",fontSize:12.5,color:"#f0d080",fontFamily:"'Cinzel',serif",boxShadow:"0 12px 40px rgba(0,0,0,.6)",maxWidth:"calc(100vw - 32px)",textAlign:"center"}}>{toast}</div>}

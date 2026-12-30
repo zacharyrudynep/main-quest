@@ -2,10 +2,11 @@ import { supabaseAdmin } from "../../../lib/supabaseAdmin";
 import { tailorDocx } from "../../../lib/docxTailor";
 import { aiAccess, consumeFreeCredit } from "../../../lib/entitlements";
 import { aiCacheKey, aiCacheGet, aiCacheSet } from "../../../lib/aiCache";
+import { generateText } from "../../../lib/gemini";
+import { logAiTxn } from "../../../lib/aiTxn";
+import { idemKey, recall, remember } from "../../../lib/aiIdem";
 
 const GEMINI_KEY = process.env.GEMINI_API_KEY;
-const CANDIDATES = ["gemini-flash-latest", "gemini-2.5-flash-lite", "gemini-3.6-flash", "gemini-3.5-flash", "gemini-2.5-flash"];
-let cachedModel = null;
 
 const SYSTEM = `You are a professional resume editor helping a candidate tailor their existing resume to a specific job posting.
 
@@ -24,45 +25,13 @@ STRICT RULES:
 - Preserve the ** bold markers exactly where they are (keep bold lead-ins bold). Keep each line's length similar.
 - Output ONLY the numbered lines — no preamble, no commentary.`;
 
-function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
-
-async function callModel(model, payload) {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(GEMINI_KEY)}`;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    let r;
-    try { r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }); }
-    catch (e) { if (attempt === 1) return { kind: "busy" }; await sleep(600 * (attempt + 1)); continue; }
-    const data = await r.json().catch(() => ({}));
-    if (r.status === 429 || r.status === 503) { if (attempt === 1) return { kind: "busy" }; await sleep(600 * (attempt + 1)); continue; }
-    if (r.status === 404) return { kind: "notfound", detail: `404 ${model}` };
-    if (!r.ok) return { kind: "error", detail: `${r.status} ${(data.error && data.error.message) || "error"}`.slice(0, 200) };
-    const cand = (data.candidates || [])[0];
-    const text = cand && cand.content && cand.content.parts ? cand.content.parts.map((p) => p.text || "").join("") : "";
-    if (text) return { kind: "ok", text, model };
-    return { kind: "empty", detail: `empty (finish: ${(cand && cand.finishReason) || "?"})` };
-  }
-  return { kind: "busy" };
-}
-
+// Shared, hardened caller (per-attempt timeouts, model fallback, waits out "busy").
+// The old local copy had no timeout, so a hung request could run past the proxy's limit:
+// the user saw an error while the server finished — and charged — anyway.
 async function generate(systemText, userText) {
-  const payload = {
-    systemInstruction: { parts: [{ text: systemText }] },
-    contents: [{ role: "user", parts: [{ text: userText }] }],
-    generationConfig: { temperature: 0.4, topP: 0.9, maxOutputTokens: 8192 },
-  };
-  const order = process.env.GEMINI_MODEL ? [process.env.GEMINI_MODEL]
-    : cachedModel ? [cachedModel, ...CANDIDATES.filter((m) => m !== cachedModel)] : CANDIDATES;
-  let lastDetail = "", anyBusy = false;
-  for (const model of order) {
-    const g = await callModel(model, payload);
-    if (g.kind === "ok") { cachedModel = g.model; return { ok: true, text: g.text }; }
-    if (g.kind === "busy") { anyBusy = true; continue; } // this model is rate-limited — try the next (separate limits)
-    lastDetail = g.detail || g.kind;
-    if (g.kind === "notfound") continue;
-    break; // a real error (400/403) won't be fixed by another model
-  }
-  if (anyBusy) return { busy: true }; // only busy if EVERY model was rate-limited
-  return { error: lastDetail || "no available model" };
+  const g = await generateText({ system: systemText, user: userText, temperature: 0.4, topP: 0.9, maxOutputTokens: 8192, timeoutMs: 45000 });
+  if (g.ok && g.truncated) return { error: "the result was cut off" }; // never hand back (or charge for) half a resume
+  return g;
 }
 
 export default async function handler(req, res) {
@@ -103,6 +72,10 @@ export default async function handler(req, res) {
     const keywords = Array.isArray(b.keywords) ? b.keywords.slice(0, 40).map((k) => String(k).slice(0, 60)) : [];
     const job = b.job || {};
     if (!resumeText.trim() && !resumeDocxB64) return res.status(400).json({ error: "No resume found — upload a resume in your profile first." });
+    // A retry of a request that already finished → same answer, no second charge.
+    const ik = idemKey(u.user.id, "tailor", b.requestId);
+    const prev = recall(ik);
+    if (prev && prev.resume) return res.status(200).json({ ...prev, repeated: true });
 
     const jobReqs = [].concat(job.requirements || [], job.responsibilities || []).filter(Boolean).map(String).slice(0, 40);
     const jobBlock = `JOB TITLE: ${job.title || ""}\nCOMPANY: ${job.company || ""}\n\nJOB REQUIREMENTS / RESPONSIBILITIES:\n${jobReqs.length ? "- " + jobReqs.join("\n- ") : "(not provided)"}\n\nKEYWORDS TO TARGET (only where truthful):\n${keywords.length ? keywords.map((k) => "- " + k).join("\n") : "(none selected)"}`;
@@ -134,18 +107,22 @@ export default async function handler(req, res) {
       };
       try {
         const result = await tailorDocx(resumeDocxB64, rewriteFn);
-        if (busy) return res.status(429).json({ error: "The AI is busy right now — please try again in a moment." });
-        if (result) { aiCacheSet(cacheKey, { resume: result.plain, docxB64: result.base64 }); const remaining = usingFree ? await consumeFreeCredit(supabaseAdmin, u.user.id) : await bumpUsage(); return res.status(200).json({ resume: result.plain, docxB64: result.base64, remaining }); }
+        if (busy) return res.status(429).json({ error: "The AI is busy right now — please try again in a moment. Nothing was used up.", busy: true });
+        if (result) { aiCacheSet(cacheKey, { resume: result.plain, docxB64: result.base64 }); remember(ik, { resume: result.plain, docxB64: result.base64 }); const remaining = usingFree ? await consumeFreeCredit(supabaseAdmin, u.user.id) : await bumpUsage(); try { await logAiTxn(supabaseAdmin, { userId: u.user.id, kind: "tailor", g: { ok: true } }); } catch (e) {} return res.status(200).json({ resume: result.plain, docxB64: result.base64, remaining }); }
         // result null → fall through to markdown mode below
       } catch (e) { /* invalid docx or parse issue → fall through to markdown */ }
     }
 
     // ── Fallback path: generate clean Markdown (client builds a .docx from it) ──
     const g = await generate(SYSTEM, `${jobBlock}\n\nCURRENT RESUME:\n"""\n${resumeText}\n"""\n\nReturn the tailored resume in clean Markdown only.`);
-    if (g.busy) return res.status(429).json({ error: "The AI is busy right now — please try again in a moment." });
-    if (!g.ok) return res.status(502).json({ error: `Couldn't generate the resume — ${g.error}` });
+    try { await logAiTxn(supabaseAdmin, { userId: u.user.id, kind: "tailor", g }); } catch (e) {}
+    if (g.busy) return res.status(429).json({ error: "The AI is busy right now — please try again in a moment. Nothing was used up.", busy: true });
+    if (g.timeout) return res.status(504).json({ error: "That took too long — please try again. Nothing was used up.", timeout: true });
+    if (!g.ok) return res.status(502).json({ error: `Couldn't generate the resume — ${g.error}. Nothing was used up.` });
     const clean = g.text.replace(/^```(?:markdown|md)?\s*/i, "").replace(/```\s*$/i, "").trim();
+    if (clean.length < 200) return res.status(502).json({ error: "The AI returned an incomplete resume — nothing was used up. Please try again.", retryable: true });
     aiCacheSet(cacheKey, { resume: clean });
+    remember(ik, { resume: clean });
     { const remaining = usingFree ? await consumeFreeCredit(supabaseAdmin, u.user.id) : await bumpUsage(); return res.status(200).json({ resume: clean, remaining }); }
   } catch (e) {
     return res.status(500).json({ error: "Something went wrong." });

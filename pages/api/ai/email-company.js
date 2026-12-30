@@ -47,7 +47,9 @@ export default async function handler(req, res) {
     await logAiTxn(supabaseAdmin, { userId: u.user.id, kind: "email_company", g });
     if (!g.ok) return aiErrorResponse(res, g);
     const text = g.text.trim();
-    if (text) aiCacheSet(cacheKey, { text });
+    // Empty or cut-off answer → not a result; nothing is used up.
+    if (!text || text.length < 20 || g.truncated) return res.status(502).json({ error: "The AI didn't return company info this time — nothing was used up. Please try again.", retryable: true });
+    aiCacheSet(cacheKey, { text });
 
     if (usingFree) await consumeFreeCredit(supabaseAdmin, u.user.id); else if (!unlimited) await supabaseAdmin.from("ai_usage").upsert({ user_id: u.user.id, month, count: used + 1 }, { onConflict: "user_id,month" });
     return res.status(200).json({ text, remaining: unlimited ? null : (usingFree ? Math.max(0, access.freeCredits - 1) : Math.max(0, LIMIT - (used + 1))) });
