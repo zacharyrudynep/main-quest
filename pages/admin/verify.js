@@ -44,12 +44,13 @@ export default function VerifyPage() {
               </div>
               <div style={{ ...card, fontSize: 12.5, lineHeight: 1.7, color: "rgba(244,237,216,.62)" }}>
                 <div style={{ fontFamily: "'Cinzel',serif", fontWeight: 800, color: "#f0d080", marginBottom: 8 }}>Where the slug is</div>
-                {[["greenhouse", "job-boards.greenhouse.io/SLUG"], ["lever", "jobs.lever.co/SLUG"], ["ashby", "jobs.ashbyhq.com/SLUG"], ["workable", "apply.workable.com/SLUG"], ["smartrecruiters", "careers.smartrecruiters.com/SLUG"], ["recruitee", "SLUG.recruitee.com"], ["breezy", "SLUG.breezy.hr"], ["rippling", "ats.rippling.com/SLUG"], ["teamtailor", "SLUG.teamtailor.com"], ["pinpoint", "SLUG.pinpointhq.com"], ["hrmos", "hrmos.co/pages/SLUG"]].map(([p, u]) => <div key={p} style={{ display: "flex", gap: 8 }}><span style={{ minWidth: 112, color: "rgba(244,237,216,.8)" }}>{p}</span><code style={{ fontSize: 11.5, color: GOLD }}>{u}</code></div>)}
+                {[["greenhouse", "job-boards.greenhouse.io/SLUG"], ["lever", "jobs.lever.co/SLUG"], ["ashby", "jobs.ashbyhq.com/SLUG"], ["workable", "apply.workable.com/SLUG"], ["smartrecruiters", "careers.smartrecruiters.com/SLUG"], ["recruitee", "SLUG.recruitee.com"], ["breezy", "SLUG.breezy.hr"], ["rippling", "ats.rippling.com/SLUG"], ["teamtailor", "SLUG.teamtailor.com"], ["pinpoint", "SLUG.pinpointhq.com"], ["hrmos", "hrmos.co/pages/SLUG"], ["personio", "SLUG.jobs.personio.de (or .com)"], ["humi", "SLUG.applytojobs.ca"], ["leapsome", "jobs.leapsome.com/SLUG"], ["hibob", "SLUG.careers.hibob.com"], ["gusto", "jobs.gusto.com/boards/SLUG"]].sort((a, b) => a[0].localeCompare(b[0])).map(([p, u]) => <div key={p} style={{ display: "flex", gap: 8 }}><span style={{ minWidth: 112, color: "rgba(244,237,216,.8)" }}>{p}</span><code style={{ fontSize: 11.5, color: GOLD }}>{u}</code></div>)}
                 <div style={{ marginTop: 10, paddingTop: 10, borderTop: "1px solid rgba(201,168,76,.12)" }}>
                   <b style={{ color: "#f0d080" }}>Workday</b>: <code style={{ color: GOLD }}>TENANT.wd5.myworkdayjobs.com/SITE</code> → enter <code style={{ color: GOLD }}>tenant:wd5:SITE</code><br />
                   <b style={{ color: "#f0d080" }}>Dayforce</b>: <code style={{ color: GOLD }}>jobs.dayforcehcm.com/en-US/NS/CODE</code> → <code style={{ color: GOLD }}>ns:CODE</code><br />
                   <b style={{ color: "#f0d080" }}>Avature / Phenom</b>: the careers host + path, e.g. <code style={{ color: GOLD }}>jobs.ea.com/en_US/careers/Home</code>
                 </div>
+                <div style={{ marginTop: 6 }}><b style={{ color: "#f0d080" }}>TeamTailor on its own domain</b>: enter the domain as the slug, e.g. <code style={{ color: GOLD }}>jobs.arrowheadgamestudios.com</code></div>
                 <div style={{ marginTop: 10 }}>Easier: just paste the whole careers URL into the slug box.</div>
               </div>
             </div>

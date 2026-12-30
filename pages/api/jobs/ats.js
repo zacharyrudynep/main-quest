@@ -279,7 +279,7 @@ export default async function handler(req, res) {
       const r0 = await fetch(`https://${slug}.teamtailor.com/jobs`, { headers, redirect: 'follow', signal: AbortSignal.timeout(12000) });
       const host = hostOf(r0.url);
       if (r0.ok && host && host !== `${String(slug).toLowerCase()}.teamtailor.com`) {
-        variants.unshift({ url: `https://${host}/jobs.rss`, html: true, pick: d => extractTeamtailorRss(d) });
+        variants.unshift({ url: `https://${host}/jobs.rss`, html: true, pick: d => extractTeamtailorRss(d), alsoFn: teamtailorBoard(host) });
         attempts.push({ url: `https://${slug}.teamtailor.com/jobs`, redirectedTo: host });
       }
     } catch (e) {}
@@ -302,7 +302,7 @@ export default async function handler(req, res) {
     return { r, finalUrl: fin || url, redirected: !!fin && fin !== url, worker: true };
   };
   const smartFetch = async (url, opts) => {
-    const canRelay = !!proxyUrl && (opts.method || 'GET') === 'GET' && req.query.via !== 'direct';
+    const canRelay = !!proxyUrl && (opts.method || 'GET') === 'GET' && req.query.via !== 'direct' && !opts.noRelay;
     if (proxyAlways && canRelay) { const w = await viaWorker(url, opts); if (w.r.status !== 403 || w.r.headers.get('x-final-url')) return w; }
     let r = await fetch(url, opts);
     if (r.status === 429 || r.status === 503) {
@@ -322,7 +322,7 @@ export default async function handler(req, res) {
 
   for (const v of variants) {
     try {
-      const opts = { method: v.method || 'GET', headers: { ...headers }, signal: AbortSignal.timeout(20000) };
+      const opts = { method: v.method || 'GET', headers: { ...headers, ...(v.headers || {}) }, signal: AbortSignal.timeout(20000), ...(v.noRelay ? { noRelay: true } : {}) };
       if (v.body) { opts.body = JSON.stringify(v.body); opts.headers['Content-Type'] = 'application/json'; }
       const sf = await smartFetch(v.url, opts);
       const r = sf.r;
@@ -371,18 +371,18 @@ export default async function handler(req, res) {
           page++;
         }
       }
-      // Extra feed to merge in (Personio's default-language feed), deduped by id.
-      if (r.ok && v.also) {
+      // Extra source to merge in (Personio's XML for dates/descriptions, TeamTailor's board
+      // page for jobs its RSS leaves out), deduped by id. alsoFn(get) → array | null.
+      if (r.ok && !wrongType && v.alsoFn) {
         try {
-          const r3 = (await smartFetch(v.also, { ...opts, signal: AbortSignal.timeout(20000) })).r;
-          if (r3.ok) {
-            const t3 = await r3.text();
-            let raw3; try { raw3 = JSON.parse(t3); } catch { raw3 = { __html: t3 }; }
-            const more = v.pick(raw3);
-            if (Array.isArray(more)) {
-              if (!slugValid) { slugValid = true; validVia = v.also; }
-              const have = new Set(jobs.map(j => String(j.id)));
-              for (const j of more) if (!have.has(String(j.id))) jobs.push(j);
+          const get = async (u) => { const x = (await smartFetch(u, { method: 'GET', headers: { ...headers }, signal: AbortSignal.timeout(20000) })); if (!x.r.ok || (x.redirected && hostOf(x.finalUrl) !== hostOf(u))) { try { await x.r.body?.cancel(); } catch (e) {} return null; } return await x.r.text(); };
+          const more = await v.alsoFn(get, jobs);
+          if (Array.isArray(more)) {
+            const have = new Map(jobs.map(j => [String(j.id), j]));
+            for (const j of more) {
+              const o = have.get(String(j.id));
+              if (o) { for (const k of Object.keys(j)) if ((o[k] == null || o[k] === '' || (Array.isArray(o[k]) && !o[k].length)) && j[k] != null && j[k] !== '') o[k] = j[k]; }
+              else { jobs.push(j); have.set(String(j.id), j); }
             }
           }
         } catch (e) {}
@@ -480,6 +480,22 @@ function buildVariants(platform, slug) {
       return [
         { url: `https://${String(slug).replace(/\.applytojobs\.ca.*$/i, '')}.applytojobs.ca/`, html: true, pick: d => extractHumi(d, slug) },
       ];
+    case 'hibob': {
+      // HiBob careers sites ({tenant}.careers.hibob.com) are script shells; the page loads
+      // every published ad from its own /api/job-ad, naming the tenant in a
+      // "companyidentifier" header (a name, not a secret). One unpaged answer: { jobAdDetails }.
+      const t = String(slug).replace(/^https?:\/\//, '').replace(/\.careers\.hibob\.com.*$/i, '');
+      return [
+        { url: `https://${t}.careers.hibob.com/api/job-ad`, headers: { companyidentifier: t, Accept: 'application/json' }, noRelay: true,
+          pick: d => (d && Array.isArray(d.jobAdDetails)) ? d.jobAdDetails.map(a => hibobJob(a, t)) : null },
+      ];
+    }
+    case 'gusto':
+      // Gusto Recruiting: public board at jobs.gusto.com/boards/{name-uuid}, server-rendered;
+      // each opening links to /postings/{…}. Parsed by extractGusto.
+      return [
+        { url: `https://jobs.gusto.com/boards/${String(slug).replace(/^.*\/boards\//, '').replace(/[/?#].*$/, '')}`, html: true, pick: d => extractGusto(d) },
+      ];
     case 'leapsome':
       // Leapsome Recruiting: public board at jobs.leapsome.com/{slug}, server-rendered —
       // jobs grouped by department, each linking to /{slug}/jobs/{job-slug} with
@@ -524,25 +540,50 @@ function buildVariants(platform, slug) {
         { url: `https://recruiting.paylocity.com/recruiting/v2/api/feed/jobs/${slug}`, pick: d => paylocityJobs(d, slug) },
         { url: `https://recruiting.paylocity.com/Recruiting/Jobs/All/${slug}`, html: true, pick: d => paylocityJobs(extractPaylocityPage(d), slug) },
       ];
-    case 'personio':
-      // Personio exposes a public XML feed per company. Some accounts are .de, some .com.
+    case 'personio': {
+      // Personio blocks its /xml feed for many requests now, and ?language=en hides
+      // German-only jobs. The board page's own search.json lists EVERY published job (all
+      // languages) and isn't blocked, so it's the main source. The XML feeds, when they
+      // answer, add real posting dates and full descriptions to the same jobs.
+      const host = (tld) => `${String(slug).replace(/\.jobs\.personio\.(de|com).*$/i, '')}.jobs.personio.${tld}`;
+      const enrich = (tld) => async (get) => {
+        const out = [];
+        for (const q of ['?language=en', '']) {
+          const t = await get(`https://${host(tld)}/xml${q}`);
+          const arr = t ? extractPersonio({ __html: t }) : null;
+          if (Array.isArray(arr)) for (const j of arr) if (!out.some(o => String(o.id) === String(j.id))) out.push(j);
+        }
+        return out;
+      };
+      const fromSearch = (tld) => (d) => Array.isArray(d) ? d.map(j => ({
+        id: j.id, name: j.name || '', office: j.office || (Array.isArray(j.offices) ? j.offices.join(' / ') : ''),
+        department: j.department || '', employmentType: j.employment_type || '', seniority: j.seniority || '',
+        schedule: j.schedule || '', description: j.description || '', jobUrl: `https://${host(tld)}/job/${j.id}`,
+      })).filter(j => j.id && j.name) : null;
       return [
-        // ?language=en only lists postings that HAVE an English version — a German-only job
-        // (common at German studios) is missing from it. So read the English feed AND the
-        // company's default-language feed and merge them (English wins where both exist).
-        { url: `https://${slug}.jobs.personio.de/xml?language=en`, html: true, pick: d => extractPersonio(d),
-          also: `https://${slug}.jobs.personio.de/xml` },
-        { url: `https://${slug}.jobs.personio.com/xml?language=en`, html: true, optional: true, pick: d => extractPersonio(d),
-          also: `https://${slug}.jobs.personio.com/xml` },
+        { url: `https://${host('de')}/search.json`, pick: fromSearch('de'), alsoFn: enrich('de') },
+        { url: `https://${host('com')}/search.json`, pick: fromSearch('com'), alsoFn: enrich('com') },
+        // Last resort: the XML feeds on their own.
+        { url: `https://${host('de')}/xml`, html: true, optional: true, pick: d => extractPersonio(d) },
+        { url: `https://${host('com')}/xml`, html: true, optional: true, pick: d => extractPersonio(d) },
       ];
-    case 'rippling':
-      // Unauthenticated Rippling career-board feed. Returns { items, totalItems,
-      // totalPages }. Listings include title/department/location + apply URL, but
-      // NOT full descriptions (those need a per-job details call we skip for now).
-      return [
-        { url: `https://ats.rippling.com/api/v2/board/${slug}/jobs?page=0&pageSize=100`, pick: d => d.items || d.jobs || (Array.isArray(d) ? d : []),
-          nextUrl: (d, have, page) => (d && d.totalPages > page) ? `https://ats.rippling.com/api/v2/board/${slug}/jobs?page=${page}&pageSize=100` : null },
-      ];
+    }
+    case 'rippling': {
+      // Rippling has two public board feeds: ats.rippling.com/api/v2 ({items,totalPages})
+      // and api.rippling.com/platform/api/ats/v1 (a plain array, different host — useful
+      // when the first is blocked). Board names often end in "-careers"; if the stored slug
+      // doesn't, that form is tried too.
+      const sl = String(slug).replace(/^.*ats\.rippling\.com\/(?:[a-z]{2}-[A-Z]{2}\/)?/, '').split('/')[0];
+      const names = sl.endsWith('-careers') ? [sl] : [sl, `${sl}-careers`];
+      const out = [];
+      for (const n of names) {
+        const opt = n !== sl;
+        out.push({ url: `https://ats.rippling.com/api/v2/board/${n}/jobs?page=0&pageSize=100`, optional: opt, pick: d => (d && Array.isArray(d.items)) ? d.items : null,
+          nextUrl: (d, have, page) => (d && d.totalPages > page) ? `https://ats.rippling.com/api/v2/board/${n}/jobs?page=${page}&pageSize=100` : null });
+        out.push({ url: `https://api.rippling.com/platform/api/ats/v1/board/${n}/jobs`, optional: true, pick: d => Array.isArray(d) ? d : null });
+      }
+      return out;
+    }
     case 'breezy':
       // BreezyHR public career feed. `{slug}.breezy.hr/json` returns an array of
       // published positions with full descriptions in one call. Some accounts use
@@ -583,17 +624,23 @@ function buildVariants(platform, slug) {
           pick: d => (d.jobPostings || d.JobPostings || []).map(j => ({ ...j, __dfNs: ns, __dfBoard: board })) },
       ];
     }
-    case 'teamtailor':
-      // TeamTailor's JSON API (/api/v1/jobs) requires a private API key and fails for
-      // us, so those studios returned nothing. Every TeamTailor career site publishes a
-      // public RSS feed instead, with title, link, real pubDate, full description,
-      // locations and department. Custom domains are common, so try both hosts.
+    case 'teamtailor': {
+      // TeamTailor career sites publish an RSS feed (title, link, pubDate, description,
+      // locations, department) — but the RSS can leave jobs out, and on a custom domain the
+      // {slug}.teamtailor.com feed is empty. So every RSS read is merged with the board page
+      // itself (/jobs, all pages), and the custom-domain guesses include jobs.{slug}.com.
+      const tt = (h) => ({ url: `https://${h}/jobs.rss`, html: true, pick: d => extractTeamtailorRss(d), alsoFn: teamtailorBoard(h) });
+      const own = String(slug).includes('.') ? String(slug).replace(/^https?:\/\//, '').replace(/\/.*$/, '') : '';
       return [
-        ...(String(slug).includes('.') ? [{ url: `https://${String(slug).replace(/^https?:\/\//, '').replace(/\/+$/, '')}/jobs.rss`, html: true, pick: d => extractTeamtailorRss(d) }] : []),
-        { url: `https://${slug}.teamtailor.com/jobs.rss`, html: true, pick: d => extractTeamtailorRss(d) },
-        { url: `https://career.${slug}.com/jobs.rss`, html: true, optional: true, pick: d => extractTeamtailorRss(d) },
-        { url: `https://careers.${slug}.com/jobs.rss`, html: true, optional: true, pick: d => extractTeamtailorRss(d) },
+        ...(own ? [tt(own)] : []),
+        tt(`${slug}.teamtailor.com`),
+        ...(own ? [] : [
+          { ...tt(`jobs.${slug}.com`), optional: true },
+          { ...tt(`career.${slug}.com`), optional: true },
+          { ...tt(`careers.${slug}.com`), optional: true },
+        ]),
       ];
+    }
     default:
       return null;
   }
@@ -924,5 +971,86 @@ function extractLeapsome(d, slug) {
       workplace: work.replace('onsite', 'on-site'), employmentType: type, salary: salary.replace(/^.*?salary:?\s*/i, '') });
   }
   if (!jobs.length && !/Open positions|No open positions/i.test(html)) return null;
+  return jobs;
+}
+
+// TeamTailor board page(s) → the same shape as the RSS items. Follows ?page=2,3… while
+// new jobs keep appearing (max 10 pages).
+function teamtailorBoard(host) {
+  return async (get) => {
+    const out = [], seen = new Set();
+    for (let page = 1; page <= 10; page++) {
+      const html = await get(`https://${host}/jobs${page > 1 ? `?page=${page}` : ''}`);
+      if (!html) break;
+      let added = 0;
+      const re = /<a\b[^>]*href=["'](?:https?:\/\/[^"'\/]+)?\/jobs\/(\d+)(?:-[^"'?#]*)?["'][^>]*>([\s\S]*?)<\/a>/gi;
+      let m;
+      while ((m = re.exec(html))) {
+        const id = m[1];
+        if (seen.has(id)) continue;
+        const parts = m[2].split(/<[^>]+>/).map(_dec).filter(Boolean);
+        const title = parts[0] || '';
+        if (!title || /^(apply|read more|see job|view)$/i.test(title)) continue;
+        seen.add(id); added++;
+        const tail = (parts.length > 1 ? parts.slice(1) : html.slice(re.lastIndex, re.lastIndex + 600).split(/<a\b/i)[0].split(/<[^>]+>/).map(_dec).filter(Boolean)).join(' · ');
+        const bits = tail.split(/\s*[·•|]\s*/).map(x => x.trim()).filter(Boolean);
+        const remote = bits.find(x => /^(remote|hybrid|fully remote|on-?site)$/i.test(x)) || '';
+        const rest = bits.filter(x => x !== remote);
+        out.push({ id, title, link: `https://${host}/jobs/${id}`, pubDate: '', description: '',
+          department: rest.length > 1 ? rest[0] : '', locations: (rest.length > 1 ? rest.slice(1, 2) : rest.slice(0, 1)).map(n => ({ name: n })),
+          remoteStatus: /remote/i.test(remote) ? 'fully' : /hybrid/i.test(remote) ? 'hybrid' : '' });
+      }
+      if (!added || !new RegExp(`[?&]page=${page + 1}\\b`).test(html)) break;
+    }
+    return out;
+  };
+}
+
+// HiBob job ad → plain job object (field names vary a little between tenants).
+function hibobJob(a, tenant) {
+  const pick = (...v) => v.find(x => x != null && x !== '') ;
+  const sec = (x) => typeof x === 'string' ? x : (x && (x.html || x.text || x.value)) || '';
+  const parts = [a.description, a.companyDescription, a.responsibilities, a.requirements, a.benefits]
+    .concat(Array.isArray(a.sections) ? a.sections.map(s => `${s.title ? `<h3>${s.title}</h3>` : ''}${sec(s.content || s.body || s)}`) : [])
+    .map(sec).filter(Boolean);
+  const locs = Array.isArray(a.locations) ? a.locations : Array.isArray(a.postingLocations) ? a.postingLocations : [];
+  const locName = (l) => typeof l === 'string' ? l : [l.city || l.name, l.region || l.state, l.country].filter(Boolean).join(', ');
+  return {
+    id: a.id, title: pick(a.title, a.name, a.jobTitle) || '',
+    url: `https://${tenant}.careers.hibob.com/jobs/${a.id}`,
+    description: parts.join('\n'),
+    location: locs.length ? locs.map(locName).filter(Boolean).join(' / ') : (typeof a.site === 'string' ? a.site : (a.site && a.site.name) || a.location || ''),
+    workplace: String(pick(a.workspaceType, a.workplaceType, a.workspace) || '').toLowerCase(),
+    department: typeof a.department === 'string' ? a.department : (a.department && a.department.name) || '',
+    employmentType: pick(a.employmentType, a.employment) || '',
+    postedDate: pick(a.publishedAt, a.publishDate, a.publishedDate, a.createdAt, a.creationDate) || null,
+  };
+}
+
+// Gusto board (jobs.gusto.com/boards/…) → jobs. Each opening links to /postings/{…};
+// the row shows "Title  City, ST  [Remote]  [$x - $y per year ·] Full time".
+function extractGusto(d) {
+  const html = (d && d.__html) || '';
+  if (!/gusto/i.test(html)) return null;
+  const re = /<a\b[^>]*href=["'](?:https?:\/\/jobs\.gusto\.com)?(\/postings\/[a-z0-9-]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  const jobs = [], seen = new Set();
+  let m;
+  while ((m = re.exec(html))) {
+    const path = m[1];
+    if (seen.has(path) || /\/applicants/.test(path)) continue;
+    let parts = m[2].split(/<[^>]+>/).map(_dec).filter(Boolean);
+    if (parts.length <= 1) parts = parts.concat(html.slice(re.lastIndex, re.lastIndex + 500).split(/<a\b/i)[0].split(/<[^>]+>/).map(_dec).filter(Boolean));
+    const title = parts[0] || '';
+    if (!title || /^(apply|view)/i.test(title)) continue;
+    seen.add(path);
+    const meta = parts.slice(1).join(' · ');
+    const pay = (meta.match(/\$[\d,.]+(?:\s*-\s*\$[\d,.]+)?\s*per\s*(?:year|hour|month)/i) || [])[0] || '';
+    const type = (meta.match(/\b(full time|part time|contractor|contract|internship|temporary|seasonal)\b/i) || [])[1] || '';
+    const remote = /\bremote\b/i.test(meta);
+    const loc = meta.replace(pay, '').replace(new RegExp(type, 'i'), '').replace(/\bremote\b/i, '').split('·').map(x => x.trim()).filter(Boolean)[0] || '';
+    const idm = path.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i);
+    jobs.push({ id: idm ? idm[1] : path, title, url: `https://jobs.gusto.com${path}`, location: loc, workplace: remote ? 'remote' : '', employmentType: type, salary: pay });
+  }
+  if (!jobs.length && !/Open Positions|no open positions|job board is closed/i.test(html)) return null;
   return jobs;
 }
