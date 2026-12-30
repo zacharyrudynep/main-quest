@@ -95,6 +95,19 @@ export default async function handler(req, res) {
     for (const s of sessions) { const d = etDay(s.startTs); if (tl[d]) tl[d][kindOf(s)]++; }
     const timeline = days.map((d) => tl[d]);
 
+    // ── Every visit (not unique people), bots left out — for the Overview. ──
+    const people = sessions.filter((s) => kindOf(s) !== "bot");
+    const vDays = []; for (let i = WINDOW_DAYS - 1; i >= 0; i--) vDays.push(addDays(today, -i));
+    const vs = {}; for (const d of vDays) vs[d] = 0;
+    for (const s of people) { const d = etDay(s.startTs); if (d in vs) vs[d]++; }
+    const visitSeries = vDays.map((d) => ({ date: d, count: vs[d] }));
+    const since30 = addDays(today, -29);
+    const human = {
+      today: people.filter((s) => etDay(s.startTs) === today).length,
+      month: people.filter((s) => etDay(s.startTs).slice(0, 7) === month).length,
+      last30: people.filter((s) => etDay(s.startTs) >= since30).length,
+    };
+
     // ── Top signed-in users by visits (last 35 days) ──
     const byUid = new Map();
     for (const s of sessions) { if (kindOf(s) === "signedIn" && s.uid) byUid.set(s.uid, (byUid.get(s.uid) || 0) + 1); }
@@ -110,6 +123,7 @@ export default async function handler(req, res) {
       generatedAt: new Date().toISOString(),
       live: { now: liveNow, signedIn: liveSignedIn, guest: liveGuest, bots: liveBots },
       visits: { today: visitsToday, month: visitsMonth, botsToday, totalWindow: sessions.length, windowDays: WINDOW_DAYS },
+      human, visitSeries,
       timeline,
       topUsers,
     };

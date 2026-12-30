@@ -119,14 +119,14 @@ export default function Admin() {
                   <LiveHero live={live} eng={E} />
                   <Kpis items={[
                     ["Active Users", s.activeUsers, `${(s.lifetimeUsers || 0).toLocaleString()} lifetime`, null, "Accounts that currently exist."],
-                    ["Visitors today", E ? E.dau : "…", E ? `${E.mau.toLocaleString()} this month` : null, "#7ecfb3", "Unique visitors today (MAU = last 30 days)."],
+                    ["Visits today", live && live.human ? live.human.today : "…", live && live.human ? `${live.human.month.toLocaleString()} this month` : null, "#7ecfb3", "Every visit today, not unique people — someone who comes back later counts again (a visit ends after 30 minutes without activity). Bots are left out. Unique-visitor numbers are under Audience."],
                     ["MRR", revOk ? money(R.mrr) : "…", revOk ? `${R.activeSubs} active sub${R.activeSubs === 1 ? "" : "s"}` : null, "#e8a070", "Monthly recurring revenue from active subscriptions (your own test purchases excluded)."],
                     ["Revenue to date", revOk ? money(R.totalRevenue) : "…", revOk && R.since ? `since ${R.since}` : null, "#e8a070", "Everything customers have paid, minus refunds (your own test purchases excluded)."],
                     ["Applications", s.totalApplications, `${s.responseRate}% got a response`, "#7ecfb3"],
                     ["Feed problems", H ? healthIssues.length : "…", H ? (healthHigh ? `${healthHigh} need fixing` : "nothing urgent") : null, H && healthHigh ? "#ff8a7a" : "#7ecfb3", "Job feeds that look broken right now — see Directory → Feed Health."],
                   ]} />
                   <TwoCol>
-                    <Panel title="Visitors"><LineChart series={E ? E.dauSeries : undefined} color="#7ecfb3" label="visitors" /></Panel>
+                    <Panel title="Visits — last 30 days"><LineChart data={live && live.visitSeries ? live.visitSeries.slice(-30) : undefined} color="#7ecfb3" label="visits" /></Panel>
                     <Panel title="Signups"><LineChart series={s.signupSeries} color="#c9a84c" label="signups" /></Panel>
                   </TwoCol>
                   <TwoCol>
@@ -368,14 +368,14 @@ function LiveHero({ live, eng }) {
       <div style={{ fontSize: 54, fontWeight: 800, color: "#f4edd8", fontFamily: "'Cinzel',serif", lineHeight: 1 }}>{live ? (L.now || 0) : "…"}</div>
       <div style={{ fontSize: 12, color: "rgba(244,237,216,.55)", marginTop: 8 }}>{L.signedIn || 0} signed-in · {L.guest || 0} guest{L.bots ? ` · ${L.bots} bot` : ""}</div>
       <div style={{ display: "flex", gap: 18, marginTop: 14, paddingTop: 12, borderTop: "1px solid rgba(126,207,179,.15)" }}>
-        <MiniStat label="Visits today" value={V.today || 0} />
-        <MiniStat label="This month" value={V.month || 0} />
-        <MiniStat label="Visitors (30d)" value={eng ? eng.mau : "…"} />
+        <MiniStat label="Visits today" value={live && live.human ? live.human.today : (V.today || 0)} />
+        <MiniStat label="This month" value={live && live.human ? live.human.month : (V.month || 0)} />
+        <MiniStat label="Visits (30d)" value={live && live.human ? live.human.last30 : "…"} />
       </div>
     </div>
     <div style={{ background: "rgba(16,10,22,.5)", border: "1px solid rgba(201,168,76,.14)", borderRadius: 16, padding: "14px 16px" }}>
-      <div style={{ fontSize: 12, color: "#f0d080", fontFamily: "'Cinzel',serif", fontWeight: 700, letterSpacing: .4, marginBottom: 10 }}>Visits — last 14 days</div>
-      <IdentityBars rows={tl} />
+      <div style={{ fontSize: 12, color: "#f0d080", fontFamily: "'Cinzel',serif", fontWeight: 700, letterSpacing: .4, marginBottom: 10 }}>Visits — last 14 days <span style={{ fontWeight: 400, fontSize: 10.5, color: "rgba(244,237,216,.45)", fontFamily: "system-ui" }}>every visit, not unique people</span></div>
+      <IdentityBars rows={tl.map((d) => ({ ...d, bot: 0 }))} hideBots />
     </div>
   </div>;
 }
@@ -619,7 +619,7 @@ function LivePanel({ live }) {
   );
 }
 // Stacked 14-day "visits by identity" graph. rows: [{ date, signedIn, guest, bot }].
-function IdentityBars({ rows }) {
+function IdentityBars({ rows, hideBots }) {
   const data = Array.isArray(rows) ? rows : [];
   if (!data.length) return <div style={{ color: "rgba(244,237,216,.4)", fontSize: 12, fontStyle: "italic" }}>No visits recorded in this window yet.</div>;
   const COLORS = { signedIn: "#7ecfb3", guest: "#c9a84c", bot: "#7f8fa0" };
@@ -630,18 +630,19 @@ function IdentityBars({ rows }) {
   return (
     <div>
       <div style={{ display: "flex", gap: 16, marginBottom: 12 }}>
-        {["signedIn", "guest", "bot"].map((k) => (
+        {(hideBots ? ["signedIn", "guest"] : ["signedIn", "guest", "bot"]).map((k) => (
           <div key={k} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, color: "rgba(244,237,216,.65)" }}>
             <span style={{ width: 10, height: 10, borderRadius: 3, background: COLORS[k] }} />{LABELS[k]}
           </div>
         ))}
       </div>
-      <div style={{ display: "flex", alignItems: "flex-end", gap: "2.2%", height: H + 24 }}>
+      <div style={{ display: "flex", alignItems: "flex-end", gap: "2.2%", height: H + 40 }}>
         {data.map((d, i) => {
           const total = (d.signedIn || 0) + (d.guest || 0) + (d.bot || 0);
           const seg = (v) => (max ? (v / max) * H : 0);
           return (
             <div key={i} style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: 5 }} title={`${dayLabel(d.date)} — ${total} visit${total === 1 ? "" : "s"}\nSigned-in ${d.signedIn || 0} · Guest ${d.guest || 0} · Bot/other ${d.bot || 0}`}>
+              <span style={{ fontSize: 10, fontWeight: 700, color: total ? "#f0d080" : "transparent", lineHeight: 1 }}>{total}</span>
               <div style={{ width: "100%", maxWidth: 34, height: H, display: "flex", flexDirection: "column", justifyContent: "flex-end", borderRadius: 5, overflow: "hidden", background: "rgba(244,237,216,.05)" }}>
                 <div style={{ height: seg(d.bot || 0), background: COLORS.bot }} />
                 <div style={{ height: seg(d.guest || 0), background: COLORS.guest }} />
