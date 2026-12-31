@@ -12,6 +12,7 @@ import { normalizeATSJob } from "../lib/normalize";
 import { COMPANIES_DATA } from "../lib/companiesData";
 import { onboardingComplete } from "../lib/entitlements";
 import { getConsent, setConsent as setMqConsent } from "../lib/consent";
+import YearWrapped, { fetchWrapped, markWrappedSeen, wrappedYear } from "../components/YearWrapped";
 
 // Fire an account/security email (welcome, password-changed, device-check) for the current user.
 // Slug for /companies/[slug] links — must match slugify() in lib/snapshot.js.
@@ -3208,6 +3209,13 @@ function AccountPanel({user,onClose,onUpdate,onLogout,onUpgrade,onPatch,initialT
         <div style={{flex:1}}><div style={{fontFamily:"'Cinzel',serif",fontWeight:600,fontSize:14,color:"#f4edd8"}}>{p.name||"Your Name"}</div><div style={{fontSize:11,color:"rgba(244,237,216,.4)"}}>{user.email}</div></div>
         <button onClick={onClose} style={{background:"rgba(201,168,76,.07)",border:"1px solid rgba(201,168,76,.15)",color:"rgba(244,237,216,.5)",cursor:"pointer",width:30,height:30,borderRadius:8,display:"flex",alignItems:"center",justifyContent:"center"}}><I.X s={12} c="currentColor"/></button>
       </div>
+      {/* Year Wrapped — re-open last year's recap once it's been seen */}
+      {(()=>{ const y=wrappedYear(); if(y<2026)return null; let seen=false; try{seen=!!localStorage.getItem(`mq_wrapped_seen_${y}`);}catch(e){} seen=seen||!!(user.profile&&user.profile.wrappedSeen&&user.profile.wrappedSeen[y]); if(!seen)return null;
+        return <button onClick={()=>{try{window.dispatchEvent(new CustomEvent("mq-wrapped",{detail:{year:y}}));}catch(e){}}} style={{display:"flex",alignItems:"center",gap:10,margin:"10px 14px 4px",padding:"11px 14px",borderRadius:12,border:"1px solid rgba(201,168,76,.4)",background:"radial-gradient(220px 90px at 0% 0%, rgba(139,32,32,.35), transparent), linear-gradient(135deg, rgba(201,168,76,.14), rgba(232,97,58,.10))",color:"#f4edd8",cursor:"pointer",textAlign:"left",flexShrink:0}}>
+          <span style={{fontSize:18}}>✦</span>
+          <span style={{flex:1}}><span style={{display:"block",fontFamily:"'Cinzel',serif",fontWeight:800,fontSize:13,color:"#f0d080"}}>Your {y} Wrapped</span><span style={{fontSize:11,color:"rgba(244,237,216,.55)"}}>Your year on Main Quest — applications, interviews, offers</span></span>
+          <span style={{fontSize:11.5,color:"#f0d080",fontFamily:"'Cinzel',serif",fontWeight:700}}>Review →</span>
+        </button>; })()}
       {/* Tab nav */}
       <div style={{display:"flex",padding:"6px 10px",gap:2,borderBottom:"1px solid rgba(201,168,76,.07)",flexShrink:0,overflowX:"auto",WebkitOverflowScrolling:"touch"}}>
         {tabs.map(([id,label,icon])=><button key={id} onClick={()=>setTab(id)} style={{flex:1,minWidth:mobile?56:0,background:tab===id?"rgba(201,168,76,.1)":"none",border:"none",cursor:"pointer",color:tab===id?"#c9a84c":"rgba(244,237,216,.4)",fontSize:9,padding:"7px 3px",borderRadius:8,display:"flex",flexDirection:"column",alignItems:"center",gap:3,fontFamily:"'Cinzel',serif",letterSpacing:.3,transition:"all .15s"}}>{icon}{label}</button>)}
@@ -5322,6 +5330,22 @@ export default function App() {
   const [appAdmin,setAppAdmin]=useState(false);
   const [appPlanFor,setAppPlanFor]=useState(null); // id of the user whose plan has loaded — the onboarding card waits for it
   const appIsPlus = appAdmin || appPremium || planRank(appPlan) >= 1; // Plus tier or above
+  // ── Year Wrapped: the first visit of the new year shows last year's recap, once. ──
+  // (?wrapped=2026 in the address bar opens it any time — handy for checking it.)
+  const [wrapped,setWrapped]=useState(null); // {year,data}
+  useEffect(()=>{
+    const uid=user&&user.id; if(!uid||appPlanFor!==uid)return;
+    let force=null; try{ const q=new URLSearchParams(window.location.search).get("wrapped"); if(q) force=Number(q)||wrappedYear(); }catch(e){}
+    const y=force||wrappedYear();
+    if(y<2026)return; // Wrapped starts with 2026
+    if(!force){ try{ if(localStorage.getItem(`mq_wrapped_seen_${y}`))return; }catch(e){} if(user.profile&&user.profile.wrappedSeen&&user.profile.wrappedSeen[y])return; }
+    let alive=true;
+    const t=setTimeout(async()=>{ const d=await fetchWrapped(y); if(!alive||!d||!d.stats)return; if(!force&&(d.seen||!d.eligible))return; setWrapped({year:y,data:d}); },1500);
+    return ()=>{alive=false;clearTimeout(t);};
+  },[user&&user.id,appPlanFor]);
+  // Re-open from the Account panel.
+  useEffect(()=>{ const on=async(e)=>{ const y=(e.detail&&e.detail.year)||wrappedYear(); const d=await fetchWrapped(y); if(d&&d.stats)setWrapped({year:y,data:d}); }; window.addEventListener("mq-wrapped",on); return ()=>window.removeEventListener("mq-wrapped",on); },[]);
+  const closeWrapped=()=>{ if(wrapped){ const y=wrapped.year; markWrappedSeen(y); setUser(u=>u?{...u,profile:{...(u.profile||{}),wrappedSeen:{...((u.profile&&u.profile.wrappedSeen)||{}),[y]:Date.now()}}}:u); } setWrapped(null); };
   // Share the loaded tier with the feature walkthroughs (they auto-play only for features you have).
   useEffect(()=>{ const uid=user&&user.id; _mqSetTier({uid:uid||null,ready:!uid||appPlanFor===uid,rank:!uid?-1:(appAdmin||appPremium)?2:planRank(appPlan)}); },[user&&user.id,appPlanFor,appAdmin,appPremium,appPlan]);
   const appFreeCredits = (user && user.profile && Number(user.profile.freeAiCredits)) || 0;
@@ -6032,6 +6056,7 @@ export default function App() {
     {showAcct&&user&&<AccountPanel key={acctInitTab||"profile"} initialTab={acctInitTab} user={user} onClose={()=>{setShowAcct(false);setAcctInitTab(null);}} onUpdate={updateUser} onPatch={patchProfile} onLogout={logout} onUpgrade={()=>{setShowAcct(false);setShowUpgrade(true);}}/>}
     {showInbox&&<InboxPanel items={inbox} onClose={()=>setShowInbox(false)} onMarkRead={markInboxRead} onMarkAllRead={markAllInboxRead} onClear={clearInbox} onDismiss={dismissInboxItem} onOpenJob={openJobFromInbox} profile={user&&user.profile} onPatch={patchProfile} isPremium={appIsPlus} isAdmin={appAdmin} companyOptions={companyOptions} locationOptions={locationOptions}/>}
     <FeatureTourHost/>
+    {wrapped&&<YearWrapped year={wrapped.year} data={wrapped.data} name={user&&(user.name||(user.profile&&user.profile.name))} onClose={closeWrapped}/>}
     {breakdownJob&&!mobile&&(tab==="jobs"||tab==="saved")&&<ScoreBreakdownPanel job={breakdownJob} profile={user&&user.profile} isPlus={appIsPlus} isPremium={appPremium} onClose={()=>setBreakdownJob(null)}/>}
     {showUpgrade&&<UpgradeModal user={user} plan={appPlan} onClose={()=>setShowUpgrade(false)}/>}
     {toast&&<div style={{position:"fixed",bottom:80,left:"50%",transform:"translateX(-50%)",zIndex:400,background:"rgba(18,10,12,.97)",border:"1px solid rgba(201,168,76,.4)",borderRadius:10,padding:"11px 18px",fontSize:12.5,color:"#f0d080",fontFamily:"'Cinzel',serif",boxShadow:"0 12px 40px rgba(0,0,0,.6)",maxWidth:"calc(100vw - 32px)",textAlign:"center"}}>{toast}</div>}
