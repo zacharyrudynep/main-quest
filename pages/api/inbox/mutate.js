@@ -10,10 +10,9 @@
 // is symmetric with how the crons add items, so it always sticks.
 import { supabaseAdmin } from "../../../lib/supabaseAdmin";
 
-// Stable notification identity: company|title (location-independent), matching the
-// crons and the client so cleared jobs are reliably excluded going forward.
-const _nk = (c, t) => `${String(c || "").trim().toLowerCase().replace(/\s+/g, " ")}|${String(t || "").trim().toLowerCase().replace(/\s+/g, " ")}`;
-const _nkFrom = (k) => { const a = String(k || "").split("|"); return _nk(a[0], a[1]); };
+// Stable identity (canonical company|title + unique posting URL, stored as short
+// hashes) shared with the alert crons — see lib/inboxKeys.js.
+import { itemHashes, loadSeen, seenFields } from "../../../lib/inboxKeys";
 
 export default async function handler(req, res) {
   if (req.method !== "POST") { res.setHeader("Allow", "POST"); return res.status(405).json({ error: "POST only" }); }
@@ -32,17 +31,16 @@ export default async function handler(req, res) {
     const { data: prof } = await supabaseAdmin.from("profiles").select("data").eq("id", uid).single();
     const data = (prof && prof.data && typeof prof.data === "object") ? prof.data : {};
     const inbox = Array.isArray(data.inbox) ? data.inbox : [];
-    // Seen-set includes anything currently in the inbox, so cleared/dismissed jobs are
-    // permanently suppressed for the crons + client scan.
-    const seen = new Set([...(data.seenInboxKeys || []), ...inbox.map(n => n && n.jobKey)].filter(Boolean).map(_nkFrom));
+    // Seen-set already includes everything currently in the inbox, so a cleared or
+    // dismissed job stays suppressed for good.
+    const seen = loadSeen(data);
 
     let nextInbox;
     if (action === "clear") {
-      inbox.forEach(n => { if (n && n.jobKey) seen.add(_nkFrom(n.jobKey)); });
       nextInbox = [];
     } else if (action === "dismiss") {
       const it = inbox.find(n => n && n.id === id);
-      if (it && it.jobKey) seen.add(_nkFrom(it.jobKey));
+      if (it) itemHashes(it).forEach(x => seen.add(x));
       nextInbox = inbox.filter(n => n && n.id !== id);
     } else if (action === "read") {
       nextInbox = inbox.map(n => (n && n.id === id) ? { ...n, read: true } : n);
@@ -52,7 +50,7 @@ export default async function handler(req, res) {
       return res.status(400).json({ error: "Unknown action" });
     }
 
-    const nextData = { ...data, inbox: nextInbox, seenInboxKeys: [...seen].slice(-1500) };
+    const nextData = { ...data, inbox: nextInbox, ...seenFields(seen) };
     const { error } = await supabaseAdmin.from("profiles").update({ data: nextData }).eq("id", uid);
     if (error) return res.status(500).json({ error: error.message || "write failed" });
 

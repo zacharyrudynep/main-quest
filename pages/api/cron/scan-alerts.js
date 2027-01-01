@@ -6,6 +6,7 @@ import { digestsDisabled } from "../../../lib/digests";
 import { freshBoardJobs } from "../../../lib/alertJobs";
 import { sendJobAlertEmail } from "../../../lib/resend";
 import { heartbeat } from "../../../lib/heartbeat";
+import { canonTitleKey, jobHashes, isSeen, loadSeen, loadEmailed, seenFields, emailedFields, uniqueUrlKeys } from "../../../lib/inboxKeys";
 
 // Stable notification identity: company|title, independent of the location string
 // (which drifts between feeds and used to make cleared jobs reappear). _nkFrom
@@ -35,7 +36,7 @@ export default async function handler(req, res){
     // Lightweight read: just the keys needed to decide and dedup.
     const { data: profiles, error } = await supabaseAdmin
       .from("profiles")
-      .select("id,name,notifyCompanies:data->notifyCompanies,emailJobAlerts:data->emailJobAlerts,notifications:data->notifications,emailedKeys:data->emailedKeys,seenInboxKeys:data->seenInboxKeys,inbox:data->inbox,followV2:data->followV2")
+      .select("id,name,notifyCompanies:data->notifyCompanies,emailJobAlerts:data->emailJobAlerts,notifications:data->notifications,emailedKeys:data->emailedKeys,seenInboxKeys:data->seenInboxKeys,inboxSeen:data->inboxSeen,alertEmailed:data->alertEmailed,inbox:data->inbox,followV2:data->followV2")
       // Only users who follow at least one company (filtered in the DB, so the heavy
       // dedup arrays of everyone else are never sent).
       .not("data->notifyCompanies", "is", null);
@@ -52,6 +53,7 @@ export default async function handler(req, res){
       return res.status(200).json({ ok: false, skipped: "no-snapshot" });
     }
     const jobs = fresh.jobs; // only jobs new within ALERT_FRESH_DAYS — old matches can never re-alert
+    const ukOf = uniqueUrlKeys(jobs); // URL identity only where a URL belongs to one job
 
     let emailedUsers = 0, totalNew = 0;
     for(const p of candidates){
@@ -60,21 +62,19 @@ export default async function handler(req, res){
       if(!emailOn && !inAppOn) continue;
 
       const followed = (p.notifyCompanies || []).map(c => String(c).toLowerCase());
-      const emailedKeys = new Set((p.emailedKeys || []).map(_nkFrom));
-      const emailedBefore = emailedKeys.size;
-      const inbox = p.inbox || [];
-      const seenKeys = new Set((p.seenInboxKeys || []).map(_nkFrom));
-      inbox.forEach(n => n.jobKey && seenKeys.add(_nkFrom(n.jobKey)));
+      const emailedSet = loadEmailed({ emailedKeys: p.emailedKeys, alertEmailed: p.alertEmailed });
+      const emailedBefore = emailedSet.size;
+      const seenSet = loadSeen({ seenInboxKeys: p.seenInboxKeys, inboxSeen: p.inboxSeen, inbox: p.inbox });
 
       const allMatches = [];
       const seenMatch = new Set();
       for(const j of jobs){
-        const followHit = followed.length && followed.includes((j.company || "").toLowerCase());
-        if(!followHit) continue;
-        const jobKey = _nk(j.company, j.title);
-        if(seenMatch.has(jobKey)) continue; // collapse same role across locations
-        seenMatch.add(jobKey);
-        allMatches.push({ jobKey, title: j.title, company: j.company, location: j.location || "", url: j.url || base });
+        if(!(followed.length && followed.includes((j.company || "").toLowerCase()))) continue;
+        const ck = canonTitleKey(j.company, j.title);
+        if(seenMatch.has(ck)) continue; // collapse same role across locations / feed variants
+        seenMatch.add(ck);
+        const uk = ukOf(j);
+        allMatches.push({ jobKey: _nk(j.company, j.title), uk, hashes: jobHashes(j.company, j.title, uk), title: j.title, company: j.company, location: j.location || "", url: j.url || base });
       }
       // One-time quiet baseline per user after the switch to fresh-jobs-only alerts: record
       // everything that matches right now as already seen/emailed (no inbox items, no
@@ -82,22 +82,17 @@ export default async function handler(req, res){
       if(!p.followV2){
         const { data: fr0 } = await supabaseAdmin.from("profiles").select("data").eq("id", p.id).single();
         const fd0 = (fr0 && fr0.data && typeof fr0.data === "object") ? fr0.data : {};
-        const keys0 = allMatches.map(m => m.jobKey);
-        const inboxKeys0 = (fd0.inbox || []).map(n => n && n.jobKey).filter(Boolean);
-        await supabaseAdmin.from("profiles").update({ data: {
-          ...fd0,
-          followV2: true,
-          emailedKeys: [...new Set([...(fd0.emailedKeys || []), ...keys0].map(_nkFrom))].slice(-800),
-          seenInboxKeys: [...new Set([...(fd0.seenInboxKeys || []), ...inboxKeys0, ...keys0].map(_nkFrom))].slice(-1500),
-        } }).eq("id", p.id);
+        const s0 = loadSeen(fd0), e0 = loadEmailed(fd0);
+        for(const m of allMatches) for(const x of m.hashes){ s0.add(x); e0.add(x); }
+        await supabaseAdmin.from("profiles").update({ data: { ...fd0, followV2: true, ...seenFields(s0), ...emailedFields(e0) } }).eq("id", p.id);
         continue;
       }
       if(allMatches.length === 0) continue;
 
       if(emailOn){
-        const toEmail = allMatches.filter(m => !emailedKeys.has(m.jobKey)).slice(0, 25);
+        const toEmail = allMatches.filter(m => !isSeen(emailedSet, m.hashes)).slice(0, 25);
         if(toEmail.length){
-          toEmail.forEach(m => emailedKeys.add(m.jobKey));
+          toEmail.forEach(m => m.hashes.forEach(x => emailedSet.add(x)));
           let email = null;
           try{ const u = await supabaseAdmin.auth.admin.getUserById(p.id); email = (u && u.data && u.data.user && u.data.user.email) || null; }
           catch(e){}
@@ -108,36 +103,31 @@ export default async function handler(req, res){
         }
       }
 
-      let candidateInbox = inAppOn
-        ? allMatches.filter(m => !seenKeys.has(m.jobKey))
-            .map(m => ({ id: m.jobKey, jobKey: m.jobKey, title: m.title, company: m.company, location: m.location, ts: Date.now(), read: false }))
-        : [];
+      const candidateInbox = inAppOn ? allMatches.filter(m => !isSeen(seenSet, m.hashes)) : [];
       totalNew += allMatches.length;
 
-      // Only re-read + write when something new happened (an email went out or there are
-      // unseen inbox items) — not on every run just because email alerts are on.
-      if(emailedKeys.size !== emailedBefore || candidateInbox.length){
-        // Re-read this ONE user's full data so the write preserves everything else AND
-        // so a clear/dismiss that happened mid-scan isn't clobbered: rebuild the seen-set
-        // from the FRESH data and drop anything already seen/cleared before writing.
+      // Only touch the DB when something new happened (an email went out, or there are
+      // unseen inbox items). Re-read this ONE user's full data first so the write keeps
+      // everything else AND so a clear/dismiss that happened mid-scan is respected.
+      if(emailedSet.size !== emailedBefore || candidateInbox.length){
         const { data: fr } = await supabaseAdmin.from("profiles").select("data").eq("id", p.id).single();
         const fd = (fr && fr.data && typeof fr.data === "object") ? fr.data : {};
-        const fdSeen = new Set([...(fd.seenInboxKeys || []), ...((fd.inbox || []).map(n => n && n.jobKey))].filter(Boolean).map(_nkFrom));
-        const addItems = candidateInbox.filter(m => !fdSeen.has(m.jobKey));
-        const nextEmailed = [...new Set([...(fd.emailedKeys || []).map(_nkFrom), ...emailedKeys])].slice(-800);
-        const nextSeen = [...new Set([...fdSeen, ...addItems.map(m => m.jobKey)])].slice(-1500);
-        const changedEmail = emailOn && nextEmailed.length !== (fd.emailedKeys || []).length;
-        const changedSeen = nextSeen.length !== (fd.seenInboxKeys || []).length;
-        if(changedEmail || addItems.length || changedSeen){
-          const nextData = {
-            ...fd,
-            emailedKeys: nextEmailed,
-            seenInboxKeys: nextSeen,
-            inbox: [...addItems, ...(fd.inbox || [])].slice(0, 100),
-            lastEmailScan: Date.now(),
-          };
-          await supabaseAdmin.from("profiles").update({ data: nextData }).eq("id", p.id);
+        const fdSeen = loadSeen(fd);
+        const fdEmailed = loadEmailed(fd);
+        for(const x of emailedSet) fdEmailed.add(x);
+        const addItems = [];
+        for(const m of candidateInbox){
+          if(isSeen(fdSeen, m.hashes)) continue;
+          m.hashes.forEach(x => fdSeen.add(x));
+          addItems.push({ id: m.jobKey, jobKey: m.jobKey, uk: m.uk || undefined, url: m.url, title: m.title, company: m.company, location: m.location, ts: Date.now(), read: false });
         }
+        await supabaseAdmin.from("profiles").update({ data: {
+          ...fd,
+          ...emailedFields(fdEmailed),
+          ...seenFields(fdSeen),
+          inbox: [...addItems, ...(fd.inbox || [])].slice(0, 100),
+          lastEmailScan: Date.now(),
+        } }).eq("id", p.id);
       }
     }
 
