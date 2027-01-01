@@ -299,7 +299,8 @@ export default function AdminWrappedPage() {
       if (!d || !d.isAdmin) { setAuth("denied"); return; }
       setToken(s.access_token); setAuth("ok");
       let y = null; try { y = Number(new URLSearchParams(window.location.search).get("year")) || null; } catch (e) {}
-      setYear(y || Number(new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" }).slice(0, 4)));
+      const last = Number(new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" }).slice(0, 4)) - 1;
+      setYear(y && y <= last ? y : last); // only finished years — the current one appears once it ends
     } catch (e) { setAuth("denied"); }
   })(); }, []);
 
@@ -333,7 +334,7 @@ export default function AdminWrappedPage() {
 
   const snap = resp && resp.snapshot;
   const other = useMemo(() => years.find((s) => String(s.year) === String(cmp)) || null, [years, cmp]);
-  const yearChoices = useMemo(() => { const set = new Set(years.map((s) => s.year)); if (resp) set.add(resp.currentYear); if (year) set.add(year); return [...set].sort((a, b) => b - a); }, [years, resp, year]);
+  const yearChoices = useMemo(() => { const set = new Set(years.map((s) => s.year)); if (year) set.add(year); return [...set].sort((a, b) => b - a); }, [years, resp, year]);
   const tableYears = useMemo(() => { const arr = years.slice(); if (snap && !arr.some((s) => s.year === snap.year)) arr.push(snap); return arr.sort((a, b) => b.year - a.year); }, [years, snap]);
   const liveMonth = snap && !snap.complete ? new Date().getMonth() : null;
   const sDef = SERIES.find((s) => s.id === series);
@@ -359,7 +360,7 @@ export default function AdminWrappedPage() {
             <>
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12, marginBottom: 14 }}>
                 <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                  {yearChoices.map((y) => <button key={y} onClick={() => setYear(y)} style={{ ...btn(y === year), padding: "7px 14px" }}>{y}{resp && y === resp.currentYear ? " · live" : ""}</button>)}
+                  {yearChoices.map((y) => <button key={y} onClick={() => setYear(y)} style={{ ...btn(y === year), padding: "7px 14px" }}>{y}</button>)}
                 </div>
                 <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                   <span style={{ fontSize: 12, color: "rgba(244,237,216,.55)" }}>Compare to</span>

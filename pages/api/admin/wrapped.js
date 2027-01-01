@@ -20,8 +20,9 @@ export default async function handler(req, res) {
   try {
     if (req.method === "GET") {
       if (req.query.list) return res.status(200).json({ years: await listSavedYears(), currentYear: nowYear });
-      const year = Number(req.query.year) || nowYear;
-      if (year < 2020 || year > nowYear) return res.status(400).json({ error: "year out of range" });
+      // Only finished years — the year in progress stays hidden until it ends.
+      const year = Number(req.query.year) || nowYear - 1;
+      if (year < 2020 || year >= nowYear) return res.status(400).json({ error: `${nowYear}'s Year in Review unlocks on January 1, ${nowYear + 1}.` });
       let snap = await readSavedYear(year), saved = !!snap, autoSaved = false;
       if (!snap || (!snap.complete && year < nowYear)) {
         const c = _live[year];
