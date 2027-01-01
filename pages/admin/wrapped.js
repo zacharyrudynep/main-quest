@@ -138,6 +138,143 @@ function TopList({ items, title }) {
   );
 }
 
+
+// ── Social share card (1080×1350 — fits Instagram, LinkedIn and X) ──────────
+const INK = "#f4edd8", GOLD2 = "#f0d080";
+function rr(x, X, Y, w, h, r) { x.beginPath(); x.moveTo(X + r, Y); x.arcTo(X + w, Y, X + w, Y + h, r); x.arcTo(X + w, Y + h, X, Y + h, r); x.arcTo(X, Y + h, X, Y, r); x.arcTo(X, Y, X + w, Y, r); x.closePath(); }
+function spaced(x, text, cx, y, sp) { const ch = [...text]; const w = ch.reduce((a, c) => a + x.measureText(c).width + sp, -sp); let px = cx - w / 2; x.save(); x.textAlign = "left"; for (const c of ch) { x.fillText(c, px, y); px += x.measureText(c).width + sp; } x.restore(); }
+const big = (n) => { n = Number(n) || 0; if (n >= 1e6) return (n / 1e6).toFixed(n >= 1e7 ? 0 : 1).replace(/\.0$/, "") + "M"; if (n >= 100000) return Math.round(n / 1000) + "K"; return n.toLocaleString("en-US"); };
+function shareStats(snap) {
+  const b = snap.board || {};
+  return {
+    year: snap.year, complete: !!snap.complete,
+    visits: get(snap, "traffic.visits") || 0, visitors: get(snap, "traffic.uniqueVisitors") || 0,
+    members: get(snap, "users.signups") || 0,
+    studios: b.studiosInDirectory || 0, jobs: b.openRolesAtSnapshot || 0,
+    visitsByMonth: get(snap, "traffic.visitsByMonth") || new Array(12).fill(0),
+    membersByMonth: get(snap, "users.signupsByMonth") || new Array(12).fill(0),
+  };
+}
+async function drawSiteShare(st) {
+  const W = 1080, H = 1350;
+  const c = document.createElement("canvas"); c.width = W; c.height = H;
+  const x = c.getContext("2d");
+  try { await Promise.all(["800 64px Cinzel", "700 64px 'Cinzel Decorative'"].map((f) => document.fonts.load(f))); } catch (e) {}
+  x.fillStyle = "#0a0608"; x.fillRect(0, 0, W, H);
+  const g1 = x.createRadialGradient(180, 110, 20, 180, 110, 900); g1.addColorStop(0, "rgba(139,32,32,.55)"); g1.addColorStop(1, "rgba(139,32,32,0)"); x.fillStyle = g1; x.fillRect(0, 0, W, H);
+  const g2 = x.createRadialGradient(960, 1260, 20, 960, 1260, 820); g2.addColorStop(0, "rgba(201,168,76,.30)"); g2.addColorStop(1, "rgba(201,168,76,0)"); x.fillStyle = g2; x.fillRect(0, 0, W, H);
+  const fr = x.createLinearGradient(0, 0, W, H); fr.addColorStop(0, GOLD); fr.addColorStop(1, EMBER);
+  x.strokeStyle = fr; x.lineWidth = 4; rr(x, 36, 36, W - 72, H - 72, 36); x.stroke();
+  const goldText = (y0, y1) => { const t = x.createLinearGradient(0, y0, W, y1); t.addColorStop(0, GOLD); t.addColorStop(1, EMBER); return t; };
+  x.textAlign = "center"; x.textBaseline = "alphabetic";
+  // Title
+  x.fillStyle = "rgba(240,208,128,.85)"; x.font = "700 28px Cinzel, Georgia, serif"; spaced(x, "MAIN QUEST · YEAR IN REVIEW", W / 2, 122, 7);
+  x.fillStyle = goldText(0, 240); x.font = "700 150px 'Cinzel Decorative', Cinzel, Georgia, serif"; x.fillText(String(st.year), W / 2, 270);
+  if (!st.complete) { x.fillStyle = "rgba(244,237,216,.5)"; x.font = "600 24px system-ui, sans-serif"; x.fillText("so far", W / 2, 306); }
+  // Two hero stats
+  const hero = [[st.visits, "TOTAL VISITS"], [st.visitors, "UNIQUE VISITORS"]];
+  hero.forEach(([n, l], i) => {
+    const bx = 84 + i * 470, by = 340, bw = 442, bh = 200;
+    x.fillStyle = "rgba(244,237,216,.05)"; rr(x, bx, by, bw, bh, 28); x.fill();
+    x.strokeStyle = "rgba(201,168,76,.32)"; x.lineWidth = 2; rr(x, bx, by, bw, bh, 28); x.stroke();
+    x.fillStyle = goldText(by, by + 120); x.font = "800 104px Cinzel, Georgia, serif"; x.fillText(big(n), bx + bw / 2, by + 122);
+    x.fillStyle = "rgba(244,237,216,.65)"; x.font = "600 24px system-ui, sans-serif"; spaced(x, l, bx + bw / 2, by + 168, 3);
+  });
+  // Month-by-month chart: visits = bars, new members = line (each on its own scale)
+  const cx0 = 84, cy0 = 572, cw = 912, ch = 420;
+  x.fillStyle = "rgba(244,237,216,.04)"; rr(x, cx0, cy0, cw, ch, 28); x.fill();
+  x.strokeStyle = "rgba(201,168,76,.22)"; x.lineWidth = 2; rr(x, cx0, cy0, cw, ch, 28); x.stroke();
+  x.textAlign = "left"; x.fillStyle = GOLD2; x.font = "700 24px Cinzel, Georgia, serif"; spaced(x, "MONTH BY MONTH", cx0 + 40 + 118, cy0 + 50, 3);
+  // legend
+  x.textAlign = "left"; x.font = "600 21px system-ui, sans-serif";
+  const lg = x.createLinearGradient(0, cy0 + 30, 0, cy0 + 52); lg.addColorStop(0, GOLD); lg.addColorStop(1, EMBER);
+  x.fillStyle = lg; rr(x, cx0 + cw - 330, cy0 + 32, 20, 20, 4); x.fill();
+  x.fillStyle = "rgba(244,237,216,.75)"; x.fillText("Visits", cx0 + cw - 302, cy0 + 50);
+  x.strokeStyle = INK; x.lineWidth = 4; x.beginPath(); x.moveTo(cx0 + cw - 200, cy0 + 42); x.lineTo(cx0 + cw - 170, cy0 + 42); x.stroke();
+  x.fillStyle = INK; x.beginPath(); x.arc(cx0 + cw - 185, cy0 + 42, 6, 0, Math.PI * 2); x.fill();
+  x.fillStyle = "rgba(244,237,216,.75)"; x.fillText("New members", cx0 + cw - 160, cy0 + 50);
+  const px = cx0 + 40, py = cy0 + 86, pw = cw - 80, ph = ch - 150, slot = pw / 12;
+  const vMax = Math.max(1, ...st.visitsByMonth), mMax = Math.max(1, ...st.membersByMonth);
+  for (let k = 1; k <= 3; k++) { x.strokeStyle = "rgba(201,168,76,.08)"; x.lineWidth = 1; x.beginPath(); x.moveTo(px, py + ph - (ph * k) / 3); x.lineTo(px + pw, py + ph - (ph * k) / 3); x.stroke(); }
+  const M = ["J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"];
+  st.visitsByMonth.forEach((v, i) => {
+    const h = (ph * v) / vMax, bx = px + i * slot + slot * 0.2, bw = slot * 0.6;
+    if (h > 0) { const bg = x.createLinearGradient(0, py + ph - h, 0, py + ph); bg.addColorStop(0, GOLD); bg.addColorStop(1, EMBER); x.fillStyle = bg; rr(x, bx, py + ph - h, bw, h, Math.min(10, h / 2)); x.fill(); }
+    x.textAlign = "center"; x.fillStyle = "rgba(244,237,216,.5)"; x.font = "700 22px Cinzel, Georgia, serif"; x.fillText(M[i], px + i * slot + slot / 2, py + ph + 40);
+  });
+  const pts = st.membersByMonth.map((m, i) => [px + i * slot + slot / 2, py + ph - (ph * 0.92 * m) / mMax]);
+  x.strokeStyle = "rgba(10,6,8,.7)"; x.lineWidth = 10; x.lineJoin = "round"; x.beginPath(); pts.forEach(([a, b], i) => (i ? x.lineTo(a, b) : x.moveTo(a, b))); x.stroke();
+  x.strokeStyle = INK; x.lineWidth = 4; x.beginPath(); pts.forEach(([a, b], i) => (i ? x.lineTo(a, b) : x.moveTo(a, b))); x.stroke();
+  pts.forEach(([a, b]) => { x.fillStyle = "#0a0608"; x.beginPath(); x.arc(a, b, 9, 0, Math.PI * 2); x.fill(); x.fillStyle = INK; x.beginPath(); x.arc(a, b, 6, 0, Math.PI * 2); x.fill(); });
+  // Three tiles
+  const tiles = [[st.members, "NEW MEMBERS"], [st.studios, "STUDIOS TRACKED"], [st.jobs, "JOBS ON THE BOARD"]];
+  const tw = 288, th = 170, gap = 24, ox = (W - (tw * 3 + gap * 2)) / 2, oy = 1022;
+  x.textAlign = "center";
+  tiles.forEach(([n, l], i) => {
+    const tx = ox + i * (tw + gap);
+    x.fillStyle = "rgba(244,237,216,.05)"; rr(x, tx, oy, tw, th, 24); x.fill();
+    x.strokeStyle = "rgba(201,168,76,.3)"; x.lineWidth = 2; rr(x, tx, oy, tw, th, 24); x.stroke();
+    x.fillStyle = GOLD2; x.font = "800 70px Cinzel, Georgia, serif"; x.fillText(big(n), tx + tw / 2, oy + 96);
+    x.fillStyle = "rgba(244,237,216,.6)"; x.font = "600 20px system-ui, sans-serif"; spaced(x, l, tx + tw / 2, oy + 138, 2);
+  });
+  x.fillStyle = "rgba(244,237,216,.5)"; x.font = "600 28px system-ui, sans-serif"; x.fillText("mainquestjobs.com", W / 2, 1266);
+  return new Promise((r) => c.toBlob((b) => r(b), "image/png"));
+}
+function captionFor(st) {
+  const n = (v) => Number(v || 0).toLocaleString("en-US");
+  return `Main Quest's ${st.year}${st.complete ? "" : " so far"} in numbers 🎮\n\n` +
+    `${n(st.visits)} visits from ${n(st.visitors)} people\n${n(st.members)} new members joined the quest\n` +
+    `${n(st.studios)} game studios tracked · ${n(st.jobs)} jobs on the board\n\nThank you to everyone who searched, applied and shared. On to ${st.year + 1}!\nmainquestjobs.com`;
+}
+
+function ShareModal({ snap, onClose }) {
+  const st = useMemo(() => shareStats(snap), [snap]);
+  const [url, setUrl] = useState(""); const [blob, setBlob] = useState(null); const [msg, setMsg] = useState("");
+  useEffect(() => { let u = ""; drawSiteShare(st).then((b) => { setBlob(b); u = URL.createObjectURL(b); setUrl(u); }); return () => { if (u) URL.revokeObjectURL(u); }; }, [st]);
+  useEffect(() => { const k = (e) => { if (e.key === "Escape") onClose(); }; window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
+  const caption = captionFor(st);
+  const fileName = `main-quest-${st.year}-year-in-review.png`;
+  const canShareFile = typeof navigator !== "undefined" && blob && navigator.canShare && navigator.canShare({ files: [new File([blob], fileName, { type: "image/png" })] });
+  const doShare = async () => {
+    try { await navigator.share({ files: [new File([blob], fileName, { type: "image/png" })], text: caption }); setMsg("Shared!"); }
+    catch (e) { if (e && e.name !== "AbortError") setMsg("Sharing didn't work here — download the image instead."); }
+  };
+  const download = () => { const a = document.createElement("a"); a.href = url; a.download = fileName; a.click(); setMsg("Image downloaded."); };
+  const copy = async () => { try { await navigator.clipboard.writeText(caption); setMsg("Caption copied."); } catch (e) { setMsg("Couldn't copy — select the caption text instead."); } };
+  const enc = encodeURIComponent;
+  const links = [
+    ["LinkedIn", `https://www.linkedin.com/sharing/share-offsite/?url=${enc("https://mainquestjobs.com")}`],
+    ["X", `https://twitter.com/intent/tweet?text=${enc(caption)}`],
+    ["Reddit", `https://www.reddit.com/submit?url=${enc("https://mainquestjobs.com")}&title=${enc(`Main Quest's ${st.year} in numbers`)}`],
+  ];
+  return (
+    <div onClick={onClose} style={{ position: "fixed", inset: 0, zIndex: 1000, background: "rgba(5,3,6,.82)", backdropFilter: "blur(6px)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16, overflowY: "auto" }}>
+      <div onClick={(e) => e.stopPropagation()} style={{ ...card, maxWidth: 880, width: "100%", display: "grid", gridTemplateColumns: "minmax(0,1fr) minmax(0,1fr)", gap: 22, padding: 22, background: "linear-gradient(180deg, rgba(24,15,30,.97), rgba(12,8,16,.97))" }} className="mq-share">
+        <style>{`@media(max-width:720px){.mq-share{grid-template-columns:1fr !important}}`}</style>
+        <div style={{ aspectRatio: "1080/1350", borderRadius: 14, overflow: "hidden", border: "1px solid rgba(201,168,76,.25)", background: "#0a0608", display: "flex", alignItems: "center", justifyContent: "center" }}>
+          {url ? <img src={url} alt={`Main Quest ${st.year} year in review`} style={{ width: "100%", height: "100%", objectFit: "contain" }} /> : <span style={{ color: "rgba(244,237,216,.5)", fontSize: 13 }}>Drawing…</span>}
+        </div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 12, minWidth: 0 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <div style={{ ...h3, marginBottom: 0 }}>Share {st.year}</div>
+            <button onClick={onClose} aria-label="Close" style={{ background: "none", border: "none", color: "rgba(244,237,216,.6)", fontSize: 22, cursor: "pointer" }}>×</button>
+          </div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            {canShareFile && <button onClick={doShare} style={btn(true)}>Share…</button>}
+            <button onClick={download} disabled={!url} style={btn(!canShareFile)}>Download image</button>
+            <button onClick={copy} style={btn(false)}>Copy caption</button>
+          </div>
+          <textarea readOnly value={caption} style={{ width: "100%", minHeight: 190, resize: "vertical", background: "rgba(10,6,8,.7)", color: CREAM, border: "1px solid rgba(201,168,76,.22)", borderRadius: 10, padding: 12, fontSize: 13, lineHeight: 1.55, fontFamily: "inherit", boxSizing: "border-box" }} />
+          <div style={{ fontSize: 12, color: "rgba(244,237,216,.55)", lineHeight: 1.6 }}>Post it: download the image, then attach it with the caption on</div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>{links.map(([n, h]) => <a key={n} href={h} target="_blank" rel="noopener noreferrer" style={{ ...btn(false), textDecoration: "none" }}>{n} ↗</a>)}</div>
+          {msg && <div style={{ fontSize: 12.5, color: "#6fd39a" }}>{msg}</div>}
+          {!st.complete && <div style={{ fontSize: 11.5, color: "rgba(244,237,216,.45)" }}>{st.year} isn't over yet, so the card says "so far".</div>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function AdminWrappedPage() {
   const [auth, setAuth] = useState("checking");
   const [token, setToken] = useState("");
@@ -150,6 +287,7 @@ export default function AdminWrappedPage() {
   const [series, setSeries] = useState("visits");
   const [confirmReplace, setConfirmReplace] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [sharing, setSharing] = useState(false);
 
   useEffect(() => { (async () => {
     try {
@@ -229,6 +367,7 @@ export default function AdminWrappedPage() {
                     <option value="">— none —</option>
                     {years.filter((s) => s.year !== year).map((s) => <option key={s.year} value={s.year}>{s.year}</option>)}
                   </select>
+                  {snap && <button onClick={() => setSharing(true)} style={btn(true)}>Share ↗</button>}
                   {snap && <button onClick={download} style={btn(false)}>Download JSON</button>}
                   {snap && !snap.complete && <button onClick={() => load(year, true)} style={btn(false)} disabled={loading}>Refresh</button>}
                   {snap && snap.complete && !confirmReplace && <button onClick={() => setConfirmReplace(true)} style={btn(false)}>Recount…</button>}
@@ -239,6 +378,7 @@ export default function AdminWrappedPage() {
               {err && <div style={{ ...card, borderColor: "rgba(255,138,122,.4)", color: "#ff8a7a", marginBottom: 14 }}>{err}</div>}
               {loading && !snap && <div style={card}>Crunching the year… the first time a year is opened this can take up to a minute.</div>}
 
+              {sharing && snap && <ShareModal snap={snap} onClose={() => setSharing(false)} />}
               {snap && (
                 <div style={{ opacity: loading ? 0.5 : 1, transition: "opacity .2s" }}>
                   {/* Hero */}
