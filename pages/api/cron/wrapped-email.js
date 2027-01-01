@@ -6,6 +6,7 @@
 // (profiles.data.wrappedEmailed[year]), and it refuses to send before 8 AM ET on Jan 1.
 import { supabaseAdmin } from "../../../lib/supabaseAdmin";
 import { sendWrappedBatch } from "../../../lib/wrappedEmail";
+import { ensurePastYearSaved } from "../../../lib/adminWrapped";
 
 export const config = { maxDuration: 300 };
 const SITE = process.env.NEXT_PUBLIC_SITE_URL || "https://mainquestjobs.com";
@@ -80,7 +81,10 @@ export default async function handler(req, res) {
       } catch (e) { failed += group.length; console.error("wrapped-email batch failed:", e && e.message); }
       await sleep(700); // stay under Resend's rate limit
     }
-    return res.status(200).json({ ok: true, year, sent, failed, already, noEmail, tooNew });
+    // Also freeze the site's Year in Review for that year (admin Wrapped), once.
+    let adminWrapped = null;
+    try { adminWrapped = await ensurePastYearSaved(year); } catch (e) { adminWrapped = { error: String((e && e.message) || e).slice(0, 200) }; }
+    return res.status(200).json({ ok: true, year, sent, failed, already, noEmail, tooNew, adminWrapped });
   } catch (e) {
     return res.status(500).json({ error: String((e && e.message) || e) });
   }
