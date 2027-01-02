@@ -155,10 +155,6 @@ void main(){
     float face=smoothstep(0.,.42,z), rim=pow(1.-z,3.2);
     float land=m.b;
     col=mix(vec3(.026,.018,.020),vec3(.072,.046,.034),land)*(.55+.45*z);
-    // fine dot screen over the whole surface, a little clearer on land
-    vec2 g=vec2(lon*max(.25,floor(cos(lat)*8.+.5)/8.),lat)*(180./PI)/1.15; vec2 c=fract(g)-.5;
-    float dotw=smoothstep(.34,.18,length(c))*smoothstep(.25,.75,z)*smoothstep(.3,.6,cos(lat));
-    col+=vec3(.50,.34,.20)*dotw*mix(.045,.10,land);
     col+=vec3(.66,.52,.34)*m.g*.20*face;
     col+=vec3(.92,.84,.70)*m.r*.62*face+vec3(.62,.50,.36)*soft*.34*face;
     col+=ramp(heat*.62)*pow(heat,1.25)*uBloom*mix(.5,1.,land)*face;

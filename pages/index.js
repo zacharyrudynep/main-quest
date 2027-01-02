@@ -1,6 +1,6 @@
 import Head from "next/head";
 import Link from "next/link";
-import { useState, useEffect, useRef, useMemo, memo, useCallback, startTransition } from "react";
+import { useState, useEffect, useLayoutEffect, useRef, useMemo, memo, useCallback, startTransition } from "react";
 import { createPortal } from "react-dom";
 import { supabase } from "../lib/supabase";
 import { ATS_STUDIOS } from "../lib/studios";
@@ -4961,6 +4961,7 @@ export default function App() {
   useEffect(()=>{ const uid=user&&user.id; _mqSetTier({uid:uid||null,ready:!uid||appPlanFor===uid,rank:!uid?-1:(appAdmin||appPremium)?2:planRank(appPlan)}); },[user&&user.id,appPlanFor,appAdmin,appPremium,appPlan]);
   const appFreeCredits = (user && user.profile && Number(user.profile.freeAiCredits)) || 0;
   const onbStatus = onboardingComplete((user && user.profile) || {}, appIsPlus);
+  const planReady=!!(user&&appPlanFor===user.id); // until then everyone looks like Basic, so plan-based header items wait
   useEffect(() => {
     if (!user || !user.id) return;
     if (!onbStatus.complete || (user.profile && user.profile.onboardingRewarded)) return;
@@ -5041,7 +5042,8 @@ export default function App() {
   // Reset the board to its default look whenever the signed-in user changes (sign out / sign in),
   // so one user never inherits how another left the tabs, filters, or breakdown — even on a shared computer.
   const prevUidRef=useRef();
-  useEffect(()=>{
+  // Layout effect: runs before the browser draws, so the filter panel never shows for a moment and closes.
+  useLayoutEffect(()=>{
     const uid=(user&&user.id)?user.id:null;
     if(prevUidRef.current!==undefined && prevUidRef.current!==uid){
       setTab("jobs"); setBreakdownJob(null); setFiltersExt(CLEAR); setAppStage("applied");
@@ -5658,8 +5660,8 @@ export default function App() {
       </div>
       {/* RIGHT: Inbox + Profile */}
       <div style={{display:"flex",alignItems:"center",gap:8,flex:mobile?"0 0 auto":"1 1 0",justifyContent:"flex-end"}}>
-      {user&&user.profile&&user.profile.onbDismissed&&!onbStatus.complete&&<OnboardingReopenButton onClick={()=>patchProfile({onbDismissed:false})}/>}
-      {user&&(appPremium||appAdmin)?<AiUsageBar/>:user&&appIsPlus?<UpgradeLink label="Plus"/>:user?(appFreeCredits>0?<FreeCreditPill credits={appFreeCredits}/>:<UpgradeLink label="Upgrade now"/>):null}
+      {planReady&&introDone&&user.profile&&user.profile.onbDismissed&&!onbStatus.complete&&<OnboardingReopenButton onClick={()=>patchProfile({onbDismissed:false})}/>}
+      {planReady&&<div style={{display:"flex",alignItems:"center",visibility:introDone?"visible":"hidden"}}>{(appPremium||appAdmin)?<AiUsageBar/>:appIsPlus?<UpgradeLink label="Plus"/>:appFreeCredits>0?<FreeCreditPill credits={appFreeCredits}/>:<UpgradeLink label="Upgrade now"/>}</div>}
       {user&&<button onClick={()=>setShowInbox(true)} title="Inbox" style={{position:"relative",display:"flex",alignItems:"center",justifyContent:"center",width:36,height:36,background:"rgba(201,168,76,.06)",border:"1px solid rgba(201,168,76,.18)",cursor:"pointer",borderRadius:"50%",flexShrink:0}} onMouseEnter={e=>e.currentTarget.style.background="rgba(201,168,76,.1)"} onMouseLeave={e=>e.currentTarget.style.background="rgba(201,168,76,.06)"}>
         <I.Bell s={16} c="#c9a84c"/>
         {inboxUnread>0&&<span style={{position:"absolute",top:-3,right:-3,background:"#e8613a",color:"#fff",borderRadius:20,fontSize:9,minWidth:16,height:16,display:"flex",alignItems:"center",justifyContent:"center",fontWeight:800,padding:"0 4px",border:"2px solid #080608",boxSizing:"border-box"}}>{inboxUnread>9?"9+":inboxUnread}</span>}
@@ -5702,8 +5704,8 @@ export default function App() {
         {/* Filter bar */}
         <div style={{marginBottom:16}}>
           <div style={{display:"flex",flexDirection:mobile?"column":"row",alignItems:mobile?"stretch":"center",gap:8,flexWrap:mobile?"nowrap":"wrap"}}>
-            <button onClick={()=>setFilterOpen(o=>!o)} style={{order:mobile?2:0,display:"flex",justifyContent:mobile?"center":"flex-start",alignItems:"center",gap:7,background:"rgba(201,168,76,.07)",border:"1px solid rgba(201,168,76,.2)",color:"#f4edd8",cursor:"pointer",fontSize:11,padding:mobile?"11px 14px":"8px 14px",borderRadius:10,fontFamily:"'Cinzel',serif",fontWeight:600,letterSpacing:.5,flexShrink:0,width:mobile?"100%":"auto"}}>
-              <I.Cog s={13} c="currentColor"/>Filters{activeCount>0&&<span style={{background:"#c9a84c",color:"#0a0608",borderRadius:20,fontSize:9,padding:"1px 7px",fontWeight:800}}>{activeCount}</span>}<I.Chevron s={11} c="currentColor" dir={filterOpen?"up":"down"}/>
+            <button disabled={!introDone} onClick={()=>setFilterOpen(o=>!o)} style={{order:mobile?2:0,display:"flex",justifyContent:mobile?"center":"flex-start",alignItems:"center",gap:7,background:"rgba(201,168,76,.07)",border:"1px solid rgba(201,168,76,.2)",color:"#f4edd8",cursor:"pointer",fontSize:11,padding:mobile?"11px 14px":"8px 14px",borderRadius:10,fontFamily:"'Cinzel',serif",fontWeight:600,letterSpacing:.5,flexShrink:0,width:mobile?"100%":"auto"}}>
+              <I.Cog s={13} c="currentColor"/>Filters{activeCount>0&&<span style={{background:"#c9a84c",color:"#0a0608",borderRadius:20,fontSize:9,padding:"1px 7px",fontWeight:800}}>{activeCount}</span>}<I.Chevron s={11} c="currentColor" dir={introDone&&filterOpen?"up":"down"}/>
             </button>
             <div style={{order:1,display:"flex",gap:8,alignItems:"stretch",flex:mobile?"none":1,minWidth:0,width:mobile?"100%":"auto"}}>
               <SearchBox value={filters.search} onSearch={onSearch} resetKey={searchResetKey}/>
@@ -5716,7 +5718,7 @@ export default function App() {
             screens, pinned to the right edge on narrower ones) so opening it never
             resizes or pushes the job posts. On mobile it stacks in-flow above jobs. */}
         <div style={{display:"flex",flexDirection:(filterInline||(breakdownJob&&tab==="jobs"))?"column":"row",gap:16,alignItems:"flex-start"}}>
-          {filterOpen&&<div style={(filterInline||(breakdownJob&&tab==="jobs"))?{order:0,position:"relative",width:"100%",flexShrink:0,background:"rgba(16,10,22,.9)",backdropFilter:"blur(20px)",border:"1px solid rgba(201,168,76,.18)",borderRadius:14,padding:"34px 12px 12px",display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(215px,1fr))",gap:"6px 14px",alignItems:"start",marginBottom:4}:{position:"fixed",top:96,left:"max(calc(50% - 878px), 12px)",width:312,maxHeight:"calc(100vh - 112px)",overflowY:"auto",overscrollBehavior:"contain",zIndex:60,background:"rgba(16,10,22,.97)",backdropFilter:"blur(24px)",border:"1px solid rgba(201,168,76,.3)",borderRadius:14,padding:"36px 16px 16px",display:"flex",flexDirection:"column",gap:4,boxShadow:"0 24px 70px rgba(0,0,0,.7)"}}><button onClick={()=>setFilterOpen(false)} title="Close filters" style={{position:"absolute",top:8,right:10,zIndex:3,width:26,height:26,borderRadius:8,background:"rgba(201,168,76,.1)",border:"1px solid rgba(201,168,76,.25)",color:"#c9a84c",cursor:"pointer",fontSize:13,lineHeight:1,display:"flex",alignItems:"center",justifyContent:"center"}}>✕</button>
+          {introDone&&filterOpen&&<div style={(filterInline||(breakdownJob&&tab==="jobs"))?{order:0,position:"relative",width:"100%",flexShrink:0,background:"rgba(16,10,22,.9)",backdropFilter:"blur(20px)",border:"1px solid rgba(201,168,76,.18)",borderRadius:14,padding:"34px 12px 12px",display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(215px,1fr))",gap:"6px 14px",alignItems:"start",marginBottom:4}:{position:"fixed",top:96,left:"max(calc(50% - 878px), 12px)",width:312,maxHeight:"calc(100vh - 112px)",overflowY:"auto",overscrollBehavior:"contain",zIndex:60,background:"rgba(16,10,22,.97)",backdropFilter:"blur(24px)",border:"1px solid rgba(201,168,76,.3)",borderRadius:14,padding:"36px 16px 16px",display:"flex",flexDirection:"column",gap:4,boxShadow:"0 24px 70px rgba(0,0,0,.7)"}}><button onClick={()=>setFilterOpen(false)} title="Close filters" style={{position:"absolute",top:8,right:10,zIndex:3,width:26,height:26,borderRadius:8,background:"rgba(201,168,76,.1)",border:"1px solid rgba(201,168,76,.25)",color:"#c9a84c",cursor:"pointer",fontSize:13,lineHeight:1,display:"flex",alignItems:"center",justifyContent:"center"}}>✕</button>
             <FSection title="Region" count={filters.countries.length} onClear={()=>setFilters(f=>({...f,countries:[]}))}><CheckGroup opts={allCountries} sel={filters.countries} onChange={v=>setFilters(f=>({...f,countries:v}))}/></FSection>
             <FSection title="State / Province / Country" count={filters.states.length} onClear={()=>setFilters(f=>({...f,states:[]}))}>{filters.countries.length===0?<div style={{fontSize:11,color:"rgba(244,237,216,.35)",fontStyle:"italic",padding:"4px 2px",lineHeight:1.45}}>Select a region above to choose specific states, provinces, or countries.</div>:<CheckGroup opts={allStates.filter(s=>filters.countries.some(c=>Object.keys(displayTree[c]||{}).includes(s)))} sel={filters.states} onChange={v=>setFilters(f=>({...f,states:v}))}/>}</FSection>
             <FSection title="Position Title" count={filters.titles.length} onClear={()=>setFilters(f=>({...f,titles:[]}))}><TitleCategoryGroup sel={filters.titles} onChange={v=>setFilters(f=>({...f,titles:v}))}/></FSection>
