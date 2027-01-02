@@ -1,4 +1,5 @@
-// POST /api/profile/resume-docx — store or clear the signed-in user's resume .docx (base64).
+// POST /api/profile/resume-docx — store or clear the signed-in user's resume file: Word or PDF, base64.
+// (The address and the docx_b64 column keep their old names; both file types go in the same place.)
 //
 // The .docx is kept OUT of profiles.data (see resume_files_migration.sql) so it no longer
 // inflates every profiles read. Only the resume-tailor endpoint reads it, server-side, so
@@ -6,6 +7,7 @@
 //
 // Body: { docxB64: "<base64>" } to set, or { docxB64: "" } / {} to clear.
 import { supabaseAdmin } from "../../../lib/supabaseAdmin";
+import { kindOf } from "../../../lib/resumeLayout";
 
 // A base64 .docx can be a couple hundred KB; allow headroom but cap it.
 export const config = { api: { bodyParser: { sizeLimit: "8mb" } } };
@@ -23,6 +25,7 @@ export default async function handler(req, res) {
     const b = typeof req.body === "string" ? JSON.parse(req.body || "{}") : (req.body || {});
     const docx = typeof b.docxB64 === "string" ? b.docxB64 : "";
     if (docx && docx.length > 6000000) return res.status(413).json({ error: "File too large." });
+    if (docx && !kindOf(docx)) return res.status(400).json({ error: "Only Word (.docx) and PDF files can be stored." });
 
     if (!docx) {
       // Clear any stored docx (e.g. user removed their resume or uploaded a non-.docx).
@@ -37,4 +40,4 @@ export default async function handler(req, res) {
   } catch (e) {
     return res.status(500).json({ error: "Something went wrong." });
   }
-}
+}

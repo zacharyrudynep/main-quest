@@ -7,6 +7,7 @@ import { ATS_STUDIOS } from "../lib/studios";
 import { encodeJob } from "../lib/shareJob.js";
 import { track, setAuthed, setUid } from "../lib/track";
 import { downloadResumeDocx } from "../lib/resumeDocx";
+import TailoredFile from "../components/TailoredFile";
 import dynamic from "next/dynamic";
 import { normalizeATSJob } from "../lib/normalize";
 import { COMPANIES_DATA } from "../lib/companiesData";
@@ -2057,13 +2058,14 @@ function ResumeSection({profile,updateField}) {
   const mobile = useIsMobile();
   const [ps,setPs]=useState("idle");
   const [msg,setMsg]=useState("");
+  const [lookNote,setLookNote]=useState("");
   const fileRef=useRef(null);
 
   const toB64=(file)=>new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(r.result.split(",")[1]);r.onerror=rej;r.readAsDataURL(file);});
   // Persist (or clear) the resume .docx SERVER-side instead of stuffing it into profile.data.
   // Keeping the (large) base64 out of the profile blob means it no longer rides along on every
   // profile read / write / alert-cron scan. The tailor endpoint loads it on demand.
-  const saveResumeDocx=async(b64)=>{ try{ const {data}=await supabase.auth.getSession(); const tk=data&&data.session&&data.session.access_token; if(!tk)return; await fetch("/api/profile/resume-docx",{method:"POST",headers:{"Content-Type":"application/json",Authorization:`Bearer ${tk}`},body:JSON.stringify({docxB64:b64||""})}); }catch(e){} };
+  const saveResumeDocx=async(b64)=>{ try{ const {data}=await supabase.auth.getSession(); const tk=data&&data.session&&data.session.access_token; if(!tk)return false; const r=await fetch("/api/profile/resume-docx",{method:"POST",headers:{"Content-Type":"application/json",Authorization:`Bearer ${tk}`},body:JSON.stringify({docxB64:b64||""})}); return r.ok; }catch(e){ return false; } };
 
 const upload=async(e)=>{
     const file=e.target.files?.[0]; if(!file)return;
@@ -2109,11 +2111,13 @@ const upload=async(e)=>{
       // Always store the full text so the user has it
       updateField("resumeText",text.replace(/\s+/g," ").trim().slice(0,8000));
       updateField("resumeFileName",file.name);
-      // Store the .docx server-side for formatting-preserving tailoring; clear any stale one
-      // when the new upload isn't a .docx.
-      try{ await saveResumeDocx(ext===".docx" ? await toB64(file) : ""); }catch(e){}
+      // Store the file itself server-side so a tailored resume can keep its look; clear any older
+      // one when this upload can't be kept (.txt, or too big).
+      const keeps=(ext===".docx"||ext===".pdf")&&file.size<=4.4*1024*1024;
+      const stored=await saveResumeDocx(keeps ? await toB64(file) : "");
       track("resume_upload",{});
       setPs("done");setMsg("Resume text extracted! Review and edit the fields below.");
+      setLookNote(keeps&&stored?"":(ext===".docx"||ext===".pdf")?(keeps?"Your details were filled in, but we couldn't store the file itself. Upload it again so tailored versions keep its look.":"This file is over 4.4 MB, so tailored versions will use a plain layout. Upload a smaller copy to keep its look."):"Tailored versions of this file will use a plain layout. Upload a PDF or Word (.docx) copy to keep its look.");
     }catch(err){setPs("error");setMsg(err.message||"Could not parse. Try a different file or paste text manually.");}
     if(fileRef.current)fileRef.current.value="";
   };
@@ -2127,7 +2131,8 @@ const upload=async(e)=>{
   const msgColor=ps==="done"?"#7ecfb3":ps==="error"?"#e07060":"rgba(244,237,216,.7)";
 
   return <div>
-    <p style={{fontSize:12,color:"rgba(244,237,216,.5)",fontStyle:"italic",marginBottom:14}}>Upload your resume (PDF, DOCX, or TXT) to auto-fill your profile fields. Everything is processed in your browser — review and edit below. <span style={{color:"rgba(201,168,76,.75)"}}>Tip: upload a <b>.docx</b> to keep your exact formatting when you tailor it for a job with AI.</span></p>
+    <p style={{fontSize:12,color:"rgba(244,237,216,.5)",fontStyle:"italic",marginBottom:14}}>Upload your resume (PDF, DOCX, or TXT) to auto-fill your profile fields. Review and edit below. <span style={{color:"rgba(201,168,76,.75)"}}>PDF and Word (.docx) files are stored privately with your account, so resumes you tailor with AI keep your exact fonts and layout.</span></p>
+    {lookNote&&<p style={{fontSize:11.5,color:"#e8a070",marginBottom:12,lineHeight:1.5}}>{lookNote}</p>}
     {/* Active resume card (shown when a resume is saved) OR the upload zone */}
     {(profile.resumeText&&ps!=="reading"&&ps!=="parsing"&&ps!=="error")?(
       <div style={{border:"1px solid rgba(126,207,179,.3)",borderRadius:12,padding:"16px 18px",display:"flex",alignItems:"center",justifyContent:"space-between",gap:12,background:"rgba(126,207,179,.05)",marginBottom:16}}>
@@ -3416,17 +3421,22 @@ function UpgradeModal({user,onClose,plan}){
     </div>
   </div>;
 }
+const _resumeToken=async()=>{ const {data}=await supabase.auth.getSession(); return data&&data.session&&data.session.access_token; };
+const _resumeFileName=(j)=>{ const safe=(s)=>String(s||"").replace(/[^a-z0-9]+/gi,"_").replace(/^_|_$/g,""); return `${safe(j.company)}_${safe(j.title)}_resume`.slice(0,84); };
+const _saveResumeEdits=async(id,edits,resumeText)=>{ const tk=await _resumeToken(); const r=await fetch("/api/resumes",{method:"PATCH",headers:{"Content-Type":"application/json",Authorization:`Bearer ${tk}`},body:JSON.stringify({id,edits,resumeText})}); return r.ok; };
 function TailorResume({job,profile,missingSkills,wide}){
   const [open,setOpen]=useState(false);
   const [sel,setSel]=useState(()=>new Set());
   const [busy,setBusy]=useState(false);
   const [md,setMd]=useState(null);
-  const [docxB64,setDocxB64]=useState(null);
+  const [file,setFile]=useState(null); // {hash,kind,blocks,edits,savedId}: the result keeps the user's own design
+  const [kept,setKept]=useState(false); // saved to Generated Resumes?
+  const [hasFile,setHasFile]=useState(true);
   const [edited,setEdited]=useState("");
   const [initialEdit,setInitialEdit]=useState("");
   const [err,setErr]=useState("");
   const [remaining,setRemaining]=useState(null);
-  useEffect(()=>{ if(!open)return; (async()=>{ try{ const {data}=await supabase.auth.getSession(); const token=data&&data.session&&data.session.access_token; if(!token)return; const r=await fetch("/api/ai/tailor-resume",{headers:{Authorization:`Bearer ${token}`}}); const j=await r.json().catch(()=>({})); if(typeof j.remaining==="number")setRemaining(j.remaining); }catch(e){} })(); },[open]);
+  useEffect(()=>{ if(!open)return; (async()=>{ try{ const {data}=await supabase.auth.getSession(); const token=data&&data.session&&data.session.access_token; if(!token)return; const r=await fetch("/api/ai/tailor-resume",{headers:{Authorization:`Bearer ${token}`}}); const j=await r.json().catch(()=>({})); if(typeof j.remaining==="number")setRemaining(j.remaining); if(j.hasFile===false)setHasFile(false); }catch(e){} })(); },[open]);
   const editRef=useRef(null);
   useEffect(()=>{
     if(!md||!editRef.current)return;
@@ -3457,8 +3467,8 @@ function TailorResume({job,profile,missingSkills,wide}){
         if(aj.status==="done"){
           if(jobPollRef.current){clearInterval(jobPollRef.current);jobPollRef.current=null;}
           const rez=aj.result||{};
-          setMd(rez.resume||"");if(rez.docxB64)setDocxB64(rez.docxB64);setBusy(false);
-          track("resume_tailor",{company:job.company,meta:{keywords:[...sel].length,formatted:!!rez.docxB64}});
+          if(rez.edits)setFile(rez);setMd(rez.resume||"");setBusy(false);
+          track("resume_tailor",{company:job.company,meta:{keywords:[...sel].length,formatted:!!rez.edits}});
         } else if(aj.status==="error"){
           if(jobPollRef.current){clearInterval(jobPollRef.current);jobPollRef.current=null;}
           setErr(aj.error||"Something went wrong. Try again.");setBusy(false);
@@ -3469,7 +3479,7 @@ function TailorResume({job,profile,missingSkills,wide}){
     jobPollRef.current=setInterval(tick,4000);
   };
   const run=async()=>{
-    setBusy(true);setErr("");setMd(null);setDocxB64(null);
+    setBusy(true);setErr("");setMd(null);setFile(null);
     try{
       const {data}=await supabase.auth.getSession();
       const token=data&&data.session&&data.session.access_token;
@@ -3478,16 +3488,13 @@ function TailorResume({job,profile,missingSkills,wide}){
       const j=await r.json().catch(()=>({}));
       if(r.status===202&&j.jobId){ if(typeof j.remaining==="number")setRemaining(j.remaining); try{window.dispatchEvent(new Event("mq-ai-job-started"));}catch(e){} pollJob(j.jobId); return; }
       if(!r.ok){setErr(j.error||"Something went wrong. Try again.");setBusy(false);return;}
-      setMd(j.resume);if(j.docxB64)setDocxB64(j.docxB64);if(typeof j.remaining==="number")setRemaining(j.remaining);track("resume_tailor",{company:job.company,meta:{keywords:[...sel].length,formatted:!!j.docxB64}});
+      if(j.edits)setFile(j);setKept(!!j.savedId);setMd(j.resume);if(typeof j.remaining==="number")setRemaining(j.remaining);track("resume_tailor",{company:job.company,meta:{keywords:[...sel].length,formatted:!!j.edits}});
     }catch(e){setErr("Something went wrong. Try again.");}
     setBusy(false);
   };
   const unedited=(edited||"").trim()===(initialEdit||"").trim();
   const dl=()=>{const safe=(s)=>String(s||"").replace(/[^a-z0-9]+/gi,"_").replace(/^_|_$/g,"");const fn=`${safe(job.company)}_${safe(job.title)}_resume.docx`.slice(0,90);
-    if(docxB64&&unedited){ // untouched + we have the format-preserving file → download the real one
-      try{const bin=atob(docxB64);const arr=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)arr[i]=bin.charCodeAt(i);const blob=new Blob([arr],{type:"application/vnd.openxmlformats-officedocument.wordprocessingml.document"});const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download=fn;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1500);return;}catch(e){}
-    }
-    downloadResumeDocx(edited||md,fn); // edited (or fallback) → build a clean docx
+    downloadResumeDocx(edited||md,fn); // no usable file → build a clean docx
   };
   const chip=(k)=>{const on=sel.has(k);return <button key={k} onClick={()=>setSel(s=>{const n=new Set(s);on?n.delete(k):n.add(k);return n;})} style={{background:on?"rgba(126,207,179,.16)":"rgba(224,90,58,.08)",border:`1px solid ${on?"rgba(126,207,179,.5)":"rgba(224,90,58,.3)"}`,color:on?"#7ecfb3":"#e0705a",borderRadius:12,fontSize:10,padding:"3px 9px",cursor:"pointer",fontFamily:"inherit"}}>{on?"✓ ":""}{k}</button>;};
   const primaryBtn={width:"100%",background:"linear-gradient(135deg,#c9a84c,#e8613a)",border:"none",color:"#0a0608",borderRadius:9,padding:"9px 12px",fontSize:11.5,fontWeight:800,fontFamily:"'Cinzel',serif",letterSpacing:.4,cursor:"pointer"};
@@ -3497,6 +3504,7 @@ function TailorResume({job,profile,missingSkills,wide}){
       <div style={{fontSize:10.5,color:"#f0d080",fontFamily:"'Cinzel',serif",marginBottom:8,lineHeight:1.5}}>Pick keywords to weave in — the AI only uses ones your real experience can honestly support:</div>
       {kws.length?<div data-tour="tr-keywords" style={{display:"flex",flexWrap:"wrap",gap:5,marginBottom:12}}>{kws.map(chip)}</div>:<div style={{fontSize:10,color:"rgba(244,237,216,.4)",marginBottom:12}}>No missing keywords — your resume already covers this role well.</div>}
       {err&&<div style={{color:"#e0705a",fontSize:10.5,marginBottom:8}}>{err}</div>}
+      {!hasFile&&!busy&&<div style={{fontSize:10.5,color:"#e8a070",lineHeight:1.5,marginBottom:8}}>Want it back in your own design? Upload your resume again in Account → Resume (PDF or Word) first. Otherwise you'll get a plain layout.</div>}
       {remaining===0&&<div style={{fontSize:10,color:"#e0705a",lineHeight:1.4,marginBottom:6}}>You've used all your monthly AI credits — resets on the 1st.</div>}
       <button data-tour="tr-run" onClick={run} disabled={busy||sel.size===0||remaining===0} style={{...primaryBtn,position:"relative",opacity:(busy||sel.size===0||remaining===0)?.5:1,cursor:(busy||sel.size===0||remaining===0)?"default":"pointer"}}>{busy?<span style={{display:"inline-flex",alignItems:"center",gap:8,justifyContent:"center"}}><span style={{width:13,height:13,borderRadius:"50%",border:"2px solid rgba(10,6,8,.35)",borderTopColor:"#0a0608",animation:"mqspin .7s linear infinite",display:"inline-block"}}/>Tailoring your resume…</span>:<>{`Tailor with AI${sel.size?` (${sel.size})`:""}`}{remaining!==null&&remaining>0&&<span style={{position:"absolute",right:10,top:"50%",transform:"translateY(-50%)",display:"inline-flex",alignItems:"center",gap:1,fontSize:9.5,fontWeight:800,opacity:.85}}><svg width="9" height="9" viewBox="0 0 24 24" fill="#0a0608"><path d="M13 2L4 14h6l-1 8 10-12h-6l0-8z"/></svg>-1</span>}</>}</button>
       {busy&&<div style={{fontSize:11,color:"rgba(244,237,216,.55)",textAlign:"center",marginTop:8,lineHeight:1.5,fontStyle:"italic"}}>You can keep browsing while this runs — your tailored resume saves to Generated Resumes automatically, and the Saved tab pulses when it’s ready.</div>}
@@ -3514,16 +3522,16 @@ function TailorResume({job,profile,missingSkills,wide}){
         <div style={{fontSize:16,color:"#7ecfb3"}}>→</div>
         <div style={{textAlign:"center"}}><div style={{fontSize:9,color:"#7ecfb3",textTransform:"uppercase",letterSpacing:.5}}>After</div><div style={{fontSize:22,fontWeight:800,fontFamily:"'Cinzel',serif",color:"#7ecfb3"}}>{after?after.score:"—"}</div></div>
       </div>
-      <div style={{marginBottom:12}}>
+      {file?<TailoredFile key={file.savedId||file.hash} hash={file.hash} kind={file.kind} blocks={file.blocks} edits={file.edits} wide={wide} getToken={_resumeToken} name={_resumeFileName(job)} onSave={file.savedId?((e,t)=>_saveResumeEdits(file.savedId,e,t)):undefined}/>:<><div style={{marginBottom:12}}>
         <div style={{fontSize:10,color:"rgba(244,237,216,.5)",marginBottom:7}}>Additions are <span style={{color:"#7ecfb3",background:"rgba(126,207,179,.22)",padding:"0 3px",borderRadius:3}}>highlighted</span> — and you can <b style={{color:"rgba(244,237,216,.7)"}}>type directly into the tailored version</b> to tweak wording before downloading.</div>
         <div style={{display:"flex",flexDirection:wide?"row":"column",gap:10}}>
           <div style={{flex:1,minWidth:0}}><div style={{fontSize:9,textTransform:"uppercase",letterSpacing:.5,fontFamily:"'Cinzel',serif",marginBottom:5,color:"rgba(244,237,216,.45)"}}>Original</div><div style={{background:"rgba(0,0,0,.25)",border:"1px solid rgba(201,168,76,.14)",borderRadius:8,padding:"9px 11px",maxHeight:wide?360:230,overflowY:"auto",fontSize:10.5,lineHeight:1.5,whiteSpace:"pre-wrap",wordBreak:"break-word",color:"rgba(244,237,216,.6)"}}>{_stripMd(profile.resumeText)}</div></div>
           <div style={{flex:1,minWidth:0}}><div style={{fontSize:9,textTransform:"uppercase",letterSpacing:.5,fontFamily:"'Cinzel',serif",marginBottom:5,color:"#7ecfb3"}}>Tailored — editable &#9998;</div><div ref={editRef} contentEditable suppressContentEditableWarning onInput={e=>setEdited(e.currentTarget.innerText)} style={{background:"rgba(0,0,0,.28)",border:"1px solid rgba(126,207,179,.3)",borderRadius:8,padding:"9px 11px",maxHeight:wide?360:230,overflowY:"auto",fontSize:10.5,lineHeight:1.5,whiteSpace:"pre-wrap",wordBreak:"break-word",color:"rgba(244,237,216,.9)",outline:"none"}}/></div>
         </div>
       </div>
-      <button onClick={dl} style={primaryBtn}>⤓ Download {docxB64&&unedited?"— keeps your original formatting":(unedited?"tailored resume (.docx)":"with your edits (.docx)")}</button>
+      <button onClick={dl} style={primaryBtn}>⤓ Download {unedited?"tailored resume (.docx)":"with your edits (.docx)"}</button></>}
       <button onClick={()=>{setMd(null);setOpen(true);}} style={{width:"100%",background:"rgba(201,168,76,.06)",border:"1px solid rgba(201,168,76,.2)",color:"#c9a84c",fontSize:10.5,cursor:"pointer",marginTop:7,padding:"7px",borderRadius:8,fontFamily:"inherit"}}>Adjust keywords &amp; retry{remaining!==null?` (${remaining} left)`:""}</button>
-      <div style={{fontSize:9.5,color:"rgba(244,237,216,.4)",marginTop:9,lineHeight:1.5}}>Not saved anywhere — download to keep it. Always review before applying; the AI only rephrases your real experience, but you know your background best.</div>
+      <div style={{fontSize:9.5,color:"rgba(244,237,216,.4)",marginTop:9,lineHeight:1.5}}>{kept?"Also kept in Saved → Generated Resumes. ":"Download it to keep it. "}Always review before applying; the AI only rephrases your real experience, but you know your background best.</div>
     </div>}
   </div>;
 }
@@ -4303,13 +4311,13 @@ function GeneratedResumes({ user, onPanel }){
         <div><div style={{fontFamily:"'Cinzel',serif",fontSize:11,color:"#c9a84c",fontWeight:700,textTransform:"uppercase"}}>{sel.company}</div><div style={{fontSize:15,color:"#f0d080",fontWeight:700}}>{sel.title}</div></div>
         <button onClick={()=>{setSel(null);if(onPanel)onPanel(false);}} title="Close" style={{flexShrink:0,width:30,height:30,borderRadius:"50%",background:"rgba(201,168,76,.12)",border:"1px solid rgba(201,168,76,.3)",color:"#c9a84c",cursor:"pointer",fontSize:14}}>✕</button>
       </div>
-      <div style={{fontSize:11,color:"rgba(244,237,216,.45)",marginBottom:8,lineHeight:1.5}}>Edit your saved resume below, then download. Edits save to your account.</div>
+      {sel.source_hash?<TailoredFile key={sel.id} hash={sel.source_hash} edits={sel.edits} wide={!mobile} tall getToken={tokenOf} name={_resumeFileName(sel)} onSave={async(e,t)=>{ const ok=await _saveResumeEdits(sel.id,e,t); if(ok)setList(l=>(l||[]).map(x=>x.id===sel.id?{...x,edits:e,resume_text:t}:x)); return ok; }}/>:<><div style={{fontSize:11,color:"rgba(244,237,216,.45)",marginBottom:8,lineHeight:1.5}}>Edit your saved resume below, then download. Edits save to your account.</div>
       <textarea value={edit} onChange={e=>setEdit(e.target.value)} style={{width:"100%",minHeight:mobile?"52vh":420,background:"rgba(8,6,10,.6)",border:"1px solid rgba(201,168,76,.2)",borderRadius:8,color:"#f4edd8",fontSize:12.5,lineHeight:1.55,padding:12,fontFamily:"monospace",boxSizing:"border-box",resize:"vertical"}}/>
       <div style={{display:"flex",gap:8,marginTop:10,flexWrap:"wrap"}}>
         <button onClick={dl} style={{flex:1,minWidth:150,background:"linear-gradient(135deg,#c9a84c,#e8613a)",border:"none",color:"#0a0608",borderRadius:9,padding:"10px",fontSize:12,fontWeight:800,cursor:"pointer",fontFamily:"'Cinzel',serif"}}>⤓ Download (.docx)</button>
         <button onClick={saveEdit} disabled={saving} style={{background:"rgba(201,168,76,.1)",border:"1px solid rgba(201,168,76,.4)",color:"#c9a84c",borderRadius:9,padding:"10px 14px",fontSize:12,fontWeight:700,cursor:"pointer",fontFamily:"'Cinzel',serif",opacity:saving?.6:1}}>{saving?"Saving…":"Save edits"}</button>
       </div>
-      {savedMsg&&<div style={{fontSize:11,color:"#7ecfb3",marginTop:8}}>{savedMsg}</div>}
+      {savedMsg&&<div style={{fontSize:11,color:"#7ecfb3",marginTop:8}}>{savedMsg}</div>}</>}
     </div>, document.body)}
   </div>;
 }
@@ -4469,7 +4477,7 @@ const TOURS={
   "resume-tailor":{need:2,name:"AI resume tailoring",steps:[
     {t:'[data-tour="tr-open"]',h:"Tailor your resume to this job",b:"From any job's match breakdown, start a version of your resume tuned to that posting."},
     {t:'[data-tour="tr-keywords"]',h:"Pick the keywords",b:"Choose which missing keywords to work in. The AI only uses ones your real experience supports — it never invents skills, titles or dates."},
-    {t:'[data-tour="tr-run"]',h:"Get your tailored copy",b:"It rewrites inside your own .docx, keeping your formatting. Review the highlighted changes, edit anything, then download. You're only charged when it works."},
+    {t:'[data-tour="tr-run"]',h:"Get your tailored copy",b:"It rewrites inside your own PDF or Word file, keeping your design. Review the highlighted changes, edit anything, then download. You're only charged when it works."},
     {h:"One resume per role, in seconds",b:"Send a version that speaks to each studio's requirements instead of one generic resume."},
   ]},
   "interview-prep":{need:2,name:"AI interview prep",steps:[

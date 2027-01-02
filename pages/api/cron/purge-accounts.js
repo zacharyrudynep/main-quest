@@ -19,6 +19,7 @@ export default async function handler(req, res) {
       try {
         await supabaseAdmin.from("applications").delete().eq("user_id", id);
         await supabaseAdmin.from("saved_jobs").delete().eq("user_id", id);
+        for (const t of ["generated_resumes", "resume_sources", "resume_files"]) await supabaseAdmin.from(t).delete().eq("user_id", id);
         await supabaseAdmin.from("profiles").delete().eq("id", id);
         await supabaseAdmin.auth.admin.deleteUser(id);
         deleted++;
@@ -28,4 +29,4 @@ export default async function handler(req, res) {
   } catch (e) {
     return res.status(500).json({ error: String((e && e.message) || e) });
   }
-}
+}

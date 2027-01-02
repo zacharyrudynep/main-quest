@@ -1,9 +1,11 @@
 import { supabaseAdmin } from "../../lib/supabaseAdmin";
+import { cleanEdits } from "../../lib/resumeLayout";
+import { tidySources } from "../../lib/savedResumes";
 
 // /api/resumes — saved AI-tailored resumes for the signed-in user.
 //   GET    -> list all (newest first)
 //   POST   -> save a new one { jobKey, company, title, location, url, resumeText }
-//   PATCH  -> edit text of one { id, resumeText }
+//   PATCH  -> edit text of one { id, resumeText, edits? }
 //   DELETE -> remove one (?id= or { id })
 export default async function handler(req, res) {
   try {
@@ -15,12 +17,10 @@ export default async function handler(req, res) {
     const uid = u.user.id;
 
     if (req.method === "GET") {
-      const { data } = await supabaseAdmin
-        .from("generated_resumes")
-        .select("id,job_key,company,title,location,url,resume_text,created_at")
-        .eq("user_id", uid)
-        .order("created_at", { ascending: false })
-        .limit(200);
+      const base = "id,job_key,company,title,location,url,resume_text,created_at";
+      const list = (cols) => supabaseAdmin.from("generated_resumes").select(cols).eq("user_id", uid).order("created_at", { ascending: false }).limit(200);
+      let { data, error } = await list(base + ",source_hash,edits");
+      if (error) ({ data } = await list(base)); // database not updated yet
       return res.status(200).json({ resumes: data || [] });
     }
 
@@ -47,7 +47,7 @@ export default async function handler(req, res) {
       if (!b.id) return res.status(400).json({ error: "Missing id." });
       const { error } = await supabaseAdmin
         .from("generated_resumes")
-        .update({ resume_text: String(b.resumeText || "").slice(0, 60000) })
+        .update({ resume_text: String(b.resumeText || "").slice(0, 60000), ...(b.edits ? { edits: cleanEdits(b.edits) } : {}) })
         .eq("id", b.id).eq("user_id", uid);
       if (error) return res.status(500).json({ error: "Could not update." });
       return res.status(200).json({ ok: true });
@@ -57,6 +57,7 @@ export default async function handler(req, res) {
       const id = (req.query && req.query.id) || (req.body && req.body.id);
       if (!id) return res.status(400).json({ error: "Missing id." });
       await supabaseAdmin.from("generated_resumes").delete().eq("id", id).eq("user_id", uid);
+      await tidySources(uid);
       return res.status(200).json({ ok: true });
     }
 
@@ -65,4 +66,4 @@ export default async function handler(req, res) {
   } catch (e) {
     return res.status(500).json({ error: "Something went wrong." });
   }
-}
+}
