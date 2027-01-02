@@ -664,6 +664,10 @@ function buildVariants(platform, slug) {
           nextUrl: (d, have, page) => (d && d.totalPages > page) ? `https://ats.rippling.com/api/v2/board/${n}/jobs?page=${page}&pageSize=100` : null });
         out.push({ url: `https://api.rippling.com/platform/api/ats/v1/board/${n}/jobs`, optional: true, pick: d => Array.isArray(d) ? d : null });
       }
+      // Last resort: the public board page. Rippling's APIs error on some boards (seen on
+      // empty ones), but the page still says "There are currently no open roles" — a real,
+      // empty board — or links each opening as /{board}/jobs/{uuid}.
+      for (const n of names) out.push({ url: `https://ats.rippling.com/${n}/jobs`, html: true, optional: true, pick: d => extractRipplingPage(d, n) });
       return out;
     }
     case 'breezy':
@@ -1111,6 +1115,22 @@ function hibobJob(a, tenant) {
 
 // Gusto board (jobs.gusto.com/boards/…) → jobs. Each opening links to /postings/{…};
 // the row shows "Title  City, ST  [Remote]  [$x - $y per year ·] Full time".
+function extractRipplingPage(d, board) {
+  const html = (d && d.__html) || '';
+  if (!/rippling/i.test(html)) return null;
+  const esc = board.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`<a\\b[^>]*href=["'](?:https?://ats\\.rippling\\.com)?(?:/[a-z]{2}-[A-Z]{2})?/${esc}/jobs/([0-9a-f-]{36})["'][^>]*>([\\s\\S]*?)</a>`, 'gi');
+  const jobs = [], seen = new Set(); let m;
+  while ((m = re.exec(html))) {
+    if (seen.has(m[1])) continue;
+    const parts = m[2].split(/<[^>]+>/).map(_dec).filter(Boolean);
+    if (!parts[0]) continue; seen.add(m[1]);
+    jobs.push({ uuid: m[1], name: parts[0], url: `https://ats.rippling.com/${board}/jobs/${m[1]}`, workLocation: { label: parts.slice(1).join(' · ') } });
+  }
+  if (!jobs.length && !/no open roles|no open positions|no current openings/i.test(html)) return null;
+  return jobs;
+}
+
 function extractGusto(d) {
   const html = (d && d.__html) || '';
   if (!/gusto/i.test(html)) return null;
