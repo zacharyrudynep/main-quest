@@ -4295,16 +4295,19 @@ function _mqSearchText(job){
 // Isolated, debounced search box. It keeps its own input state so typing only
 // re-renders this small component — the heavy job tree only updates once the
 // debounced value is pushed up via onSearch, keeping search smooth.
-const SearchBox = memo(function SearchBox({value,onSearch}){
+const SearchBox = memo(function SearchBox({value,onSearch,resetKey}){
   const [local,setLocal]=useState(value||"");
   const timer=useRef(null);
-  // Sync down only when the search changed elsewhere (e.g. "Clear All") — not when our own
-  // pushed value comes back, or a trailing space you just typed would be eaten.
-  useEffect(()=>{ setLocal(l=>l.trim()===(value||"")?l:(value||"")); },[value]);
+  // The box owns its text. It's replaced only when the search is reset from outside
+  // (resetKey changes: Clear All, a notification jumping to a studio…) — never when the
+  // board's copy of the term changes, because the board updates at low priority and its
+  // copy can be older than what you've typed since.
+  const firstReset=useRef(true);
+  useEffect(()=>{ if(firstReset.current){ firstReset.current=false; return; } clearTimeout(timer.current); setLocal(value||""); },[resetKey]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(()=>()=>clearTimeout(timer.current),[]);
   // Results update as you type: a short pause, then a low-priority (interruptible) render.
   const push=(v)=>{ clearTimeout(timer.current); startTransition(()=>onSearch(v.trim())); };
-  const onType=(v)=>{ setLocal(v); clearTimeout(timer.current); timer.current=setTimeout(()=>push(v),150); };
+  const onType=(v)=>{ setLocal(v); clearTimeout(timer.current); timer.current=setTimeout(()=>push(v),300); };
   const run=()=>push(local);
   const clear=()=>{ clearTimeout(timer.current); setLocal(""); onSearch(""); };
   return <div style={{flex:1,minWidth:180,display:"flex",gap:6,alignItems:"stretch"}}>
@@ -5255,6 +5258,10 @@ export default function App() {
   // Search updates go through the isolated SearchBox (which debounces locally),
   // so typing never re-renders the whole board — only the committed value lands here.
   const onSearch=useCallback((v)=>{ setFilters(f=>f.search===v?f:{...f,search:v}); },[]);
+  // Filter changes made OUTSIDE the search box that reset the search go through here, so the
+  // box knows to show the new term (it otherwise keeps its own text — see SearchBox).
+  const [searchResetKey,setSearchResetKey]=useState(0);
+  const setFiltersExt=useCallback((f)=>{ setFilters(f); setSearchResetKey(k=>k+1); },[]);
   const [filterOpen,setFilterOpen]=useState(() => typeof window !== "undefined" ? window.innerWidth > 1780 : false);
   // When the user types a search query, auto-expand every country/state that
   // contains a matching company (by name) or matching job, so results are
@@ -5459,7 +5466,7 @@ export default function App() {
   useEffect(()=>{
     const uid=(user&&user.id)?user.id:null;
     if(prevUidRef.current!==undefined && prevUidRef.current!==uid){
-      setTab("jobs"); setBreakdownJob(null); setFilters(CLEAR); setAppStage("applied");
+      setTab("jobs"); setBreakdownJob(null); setFiltersExt(CLEAR); setAppStage("applied");
       setAppliedSort("date-desc"); setHideLocationTabs(false); setExpanded({});
       setFilterOpen(false); setShowInbox(false); setShowAcct(false); setShowUpgrade(false);
     }
@@ -5700,7 +5707,7 @@ export default function App() {
       if(pers.openTo.includes("Contract")) types.push("Contract");
       sf.remote=remote; sf.types=types;
     }
-    if(sf.countries.length||sf.titles.length||sf.remote.length||sf.types.length) setFilters(sf);
+    if(sf.countries.length||sf.titles.length||sf.remote.length||sf.types.length) setFiltersExt(sf);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   },[user&&user.id]);
 
@@ -5908,9 +5915,9 @@ export default function App() {
     }
     setShowInbox(false);
     setTab("jobs");
-    if(!found){ setFilters({...CLEAR,search:n.company}); return; } // company not currently on the board → surface via search
+    if(!found){ setFiltersExt({...CLEAR,search:n.company}); return; } // company not currently on the board → surface via search
     const {country,state}=found;
-    setFilters(hideLocationTabs?{...CLEAR,search:n.company}:CLEAR); // flat view has a 200-item cap → focus the company so the job is on screen
+    setFiltersExt(hideLocationTabs?{...CLEAR,search:n.company}:CLEAR); // flat view has a 200-item cap → focus the company so the job is on screen
     setExpanded(prev=>({...prev,[`c-${country}`]:true,[`s-${country}-${state}`]:true,[`co-${country}-${state}-${n.company}`]:true}));
     const findAndScroll=(attempt=0)=>{
       let el=document.getElementById(`mqjob-${n.company}|${n.title}|${n.location||""}`);
@@ -6120,8 +6127,8 @@ export default function App() {
               <I.Cog s={13} c="currentColor"/>Filters{activeCount>0&&<span style={{background:"#c9a84c",color:"#0a0608",borderRadius:20,fontSize:9,padding:"1px 7px",fontWeight:800}}>{activeCount}</span>}<I.Chevron s={11} c="currentColor" dir={filterOpen?"up":"down"}/>
             </button>
             <div style={{order:1,display:"flex",gap:8,alignItems:"stretch",flex:mobile?"none":1,minWidth:0,width:mobile?"100%":"auto"}}>
-              <SearchBox value={filters.search} onSearch={onSearch}/>
-              {activeCount>0&&<button onClick={()=>setFilters(CLEAR)} style={{background:"rgba(232,97,58,.1)",border:"1px solid rgba(232,97,58,.3)",color:"#e8a070",cursor:"pointer",fontSize:11,padding:"7px 12px",borderRadius:8,fontFamily:"inherit",flexShrink:0}}>✕ Clear</button>}
+              <SearchBox value={filters.search} onSearch={onSearch} resetKey={searchResetKey}/>
+              {activeCount>0&&<button onClick={()=>setFiltersExt(CLEAR)} style={{background:"rgba(232,97,58,.1)",border:"1px solid rgba(232,97,58,.3)",color:"#e8a070",cursor:"pointer",fontSize:11,padding:"7px 12px",borderRadius:8,fontFamily:"inherit",flexShrink:0}}>✕ Clear</button>}
             </div>
           </div>
         </div>
