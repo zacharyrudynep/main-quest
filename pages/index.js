@@ -1,6 +1,6 @@
 import Head from "next/head";
 import Link from "next/link";
-import { useState, useEffect, useRef, useMemo, memo, useCallback } from "react";
+import { useState, useEffect, useRef, useMemo, memo, useCallback, startTransition } from "react";
 import { createPortal } from "react-dom";
 import { supabase } from "../lib/supabase";
 import { ATS_STUDIOS } from "../lib/studios";
@@ -594,7 +594,18 @@ const EXACT_PLACE = {
 };
 const normLoc=(s)=>String(s==null?"":s).toLowerCase().replace(/\s+/g," ").trim();
 
+// Region lookups are pure (location + company → place) but regex-heavy, and the board asks
+// for every job on every filter/search update — so each job's answer is remembered.
+const _mqPlaceCache = typeof WeakMap !== "undefined" ? new WeakMap() : null;
 function jobPlace(job){
+  if(!_mqPlaceCache||!job||typeof job!=="object") return _jobPlaceUncached(job||{});
+  const c=_mqPlaceCache.get(job);
+  if(c&&c.l===job.location&&c.c===job.company) return c.v;
+  const v=_jobPlaceUncached(job);
+  _mqPlaceCache.set(job,{l:job.location,c:job.company,v});
+  return v;
+}
+function _jobPlaceUncached(job){
   const raw=(job.location||"").trim();
   if(!raw) return "UNKNOWN";
   const nloc=normLoc(raw);
@@ -4272,19 +4283,34 @@ const JobCard = memo(function JobCard({job,user,guest,onRequestLogin,onApplied,o
   </div></div><div style={{backfaceVisibility:"hidden",WebkitBackfaceVisibility:"hidden",transform:"rotateY(180deg)",position:flipped?"relative":"absolute",top:0,left:0,width:"100%"}}>{flipped&&<ScoreBreakdownPanel job={job} profile={user&&user.profile} isPlus={isPlus} isPremium={isPremium} onClose={()=>setFlipped(false)} inline/>}</div></div></div>;
 });
 
+// Lower-cased title/company per job, computed once and reused on every keystroke.
+const _mqSearchCache = typeof WeakMap !== "undefined" ? new WeakMap() : null;
+function _mqSearchText(job){
+  if(_mqSearchCache){ const c=_mqSearchCache.get(job); if(c) return c; }
+  const t={title:String(job.title||"").toLowerCase(),company:String(job.company||"").toLowerCase()};
+  if(_mqSearchCache) _mqSearchCache.set(job,t);
+  return t;
+}
+
 // Isolated, debounced search box. It keeps its own input state so typing only
 // re-renders this small component — the heavy job tree only updates once the
 // debounced value is pushed up via onSearch, keeping search smooth.
 const SearchBox = memo(function SearchBox({value,onSearch}){
   const [local,setLocal]=useState(value||"");
-  // Sync down if the search is cleared/changed externally (e.g. "Clear All").
-  useEffect(()=>{ setLocal(value||""); },[value]);
-  const run=()=>onSearch(local.trim());
-  const clear=()=>{ setLocal(""); onSearch(""); };
+  const timer=useRef(null);
+  // Sync down only when the search changed elsewhere (e.g. "Clear All") — not when our own
+  // pushed value comes back, or a trailing space you just typed would be eaten.
+  useEffect(()=>{ setLocal(l=>l.trim()===(value||"")?l:(value||"")); },[value]);
+  useEffect(()=>()=>clearTimeout(timer.current),[]);
+  // Results update as you type: a short pause, then a low-priority (interruptible) render.
+  const push=(v)=>{ clearTimeout(timer.current); startTransition(()=>onSearch(v.trim())); };
+  const onType=(v)=>{ setLocal(v); clearTimeout(timer.current); timer.current=setTimeout(()=>push(v),150); };
+  const run=()=>push(local);
+  const clear=()=>{ clearTimeout(timer.current); setLocal(""); onSearch(""); };
   return <div style={{flex:1,minWidth:180,display:"flex",gap:6,alignItems:"stretch"}}>
     <div style={{flex:1,position:"relative"}}>
       <span style={{position:"absolute",left:10,top:"50%",transform:"translateY(-50%)",fontSize:12,opacity:.4,pointerEvents:"none"}}><I.Compass s={12} c="currentColor"/></span>
-      <input value={local} onChange={e=>setLocal(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();run();}}} placeholder="Search studio or role" style={{width:"100%",boxSizing:"border-box",background:"rgba(201,168,76,.06)",border:"1px solid rgba(201,168,76,.18)",color:"#f4edd8",borderRadius:8,padding:"8px 32px 8px 32px",fontSize:12,fontFamily:"inherit",outline:"none"}}/>
+      <input value={local} onChange={e=>onType(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();run();}else if(e.key==="Escape"&&local){e.preventDefault();clear();}}} placeholder="Search studio or role" enterKeyHint="search" autoComplete="off" style={{width:"100%",boxSizing:"border-box",background:"rgba(201,168,76,.06)",border:"1px solid rgba(201,168,76,.18)",color:"#f4edd8",borderRadius:8,padding:"8px 32px 8px 32px",fontSize:12,fontFamily:"inherit",outline:"none"}}/>
       {local&&<span onClick={clear} title="Clear search" style={{position:"absolute",right:10,top:"50%",transform:"translateY(-50%)",fontSize:13,color:"rgba(232,97,58,.7)",cursor:"pointer",lineHeight:1,userSelect:"none"}}>✕</span>}
     </div>
     <button onClick={run} title="Search" style={{flexShrink:0,display:"flex",alignItems:"center",justifyContent:"center",background:"rgba(201,168,76,.14)",border:"1px solid rgba(201,168,76,.35)",color:"#f0d080",cursor:"pointer",borderRadius:8,padding:"0 13px"}}>
@@ -5235,7 +5261,7 @@ export default function App() {
   // immediately visible instead of hidden inside collapsed accordions.
   useEffect(()=>{
     const q=(filters.search||"").trim().toLowerCase();
-    if(!q) return;
+    if(q.length<2) return; // one letter matches nearly every region — opening them all is what lagged
     const toOpen={};
     for(const [country,states] of Object.entries(ALL_JOBS_DATA)){
       let countryHasMatch=false;
@@ -5251,7 +5277,7 @@ export default function App() {
       }
       if(countryHasMatch) toOpen[`c-${country}`]=true;
     }
-    setExpanded(prev=>({...prev,...toOpen}));
+    startTransition(()=>setExpanded(prev=>{ const add=Object.keys(toOpen).filter(k=>!prev[k]); if(!add.length) return prev; const n={...prev}; for(const k of add) n[k]=true; return n; }));
   },[filters.search,liveJobs]);
   const refreshTimer=useRef(null);
 
@@ -5579,7 +5605,7 @@ export default function App() {
     if(f.emailApplyOnly&&!job.isEmailApply)return false;
     if(f.openAppOnly&&!_isOpenAppJob(job))return false;
     if(f.minMatch>0){const ms=computeMatchScore(job,user?.profile)?.score??-1;if(ms<f.minMatch)return false;}
-    if(f.search){const q=f.search.toLowerCase();if(!job.title.toLowerCase().includes(q)&&!job.company.toLowerCase().includes(q))return false;}
+    if(f.search){const q=f.search.toLowerCase();const t=_mqSearchText(job);if(!t.title.includes(q)&&!t.company.includes(q))return false;}
     return true;
   };
   // Same as matches() but ignores the search term (used when a company name already
@@ -5973,12 +5999,17 @@ export default function App() {
 
   // Track each committed search with how many jobs matched — powers "top searches"
   // and, critically, "searches that returned nothing" (what jobs to go add).
+  // With search-as-you-type, only a term that sits for 1.5 s is logged, so partial words
+  // ("g", "ga", "gam") don't pollute Top searches / no-result searches.
   useEffect(()=>{
     const q=(filters.search||"").trim();
-    if(!q) return;
-    const ql=q.toLowerCase();
-    const results=allJobs.filter(j=>(j.title||"").toLowerCase().includes(ql)||(j.company||"").toLowerCase().includes(ql)).length;
-    track("search",{meta:{q:q.slice(0,80),results}});
+    if(q.length<2) return;
+    const t=setTimeout(()=>{
+      const ql=q.toLowerCase();
+      const results=allJobs.filter(j=>{const x=_mqSearchText(j);return x.title.includes(ql)||x.company.includes(ql);}).length;
+      track("search",{meta:{q:q.slice(0,80),results}});
+    },1500);
+    return ()=>clearTimeout(t);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   },[filters.search]);
 
