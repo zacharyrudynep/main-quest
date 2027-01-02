@@ -4,7 +4,8 @@
 // point of light at its own city. Drawn on the graphics card (WebGL), so it costs the page
 // almost nothing per frame.
 //
-// To adjust the look: BLOOM (soft glow), DOT_PX (dot size), DOT_LIGHT (dot brightness).
+// To adjust the look: BLOOM (soft glow), DOT_PX (dot size), DOT_LIGHT (dot brightness),
+// HALO (glow around the outside edge).
 //
 //   map    — public/globe/earth-lines.webp (Natural Earth, public domain).
 //            red = coastlines, green = country + state borders, blue = land
@@ -19,7 +20,7 @@ const TURN_MS = 75000;   // one full turn
 const START_LON = -88;   // opens on North America
 const FADE_MS = 1400;    // old heat → new heat
 const HW = 1024, HH = 512;
-const BLOOM = 0.34, DOT_PX = 1.15, DOT_LIGHT = 0.6;
+const BLOOM = 0.34, DOT_PX = 2.1, DOT_LIGHT = 0.9, HALO = 0.55;
 const MAX_DOTS = 420;    // per city
 
 // ── jobs + studios → glow points ──────────────────────────────────────────────
@@ -123,7 +124,7 @@ in vec2 p; out vec2 v; void main(){ v=p; gl_Position=vec4(p,0.,1.); }`;
 const FRAG = `#version 300 es
 precision highp float;
 in vec2 v; out vec4 o;
-uniform sampler2D uMap,uOld,uNew; uniform float uRot,uMix,uPx,uIn,uBloom;
+uniform sampler2D uMap,uOld,uNew; uniform float uRot,uMix,uPx,uIn,uBloom,uHalo;
 const float R=.84, PI=3.14159265;
 const float sT=.3256, cT=.9455;                       // tilt toward the viewer: 19 degrees
 vec3 ramp(float h){                                   // ember → orange → gold → cream
@@ -138,7 +139,7 @@ void main(){
   // halo outside the sphere, stronger at the upper left
   float lit=.62+.38*dot(normalize(v+1e-5),normalize(vec2(-.5,.85)));
   float out1=max(d-1.,0.);
-  vec3 halo=(vec3(.90,.56,.25)*exp(-out1*26.)*.42+vec3(.80,.30,.15)*exp(-out1*9.)*.16)*lit*smoothstep(1.19,1.02,d);
+  vec3 halo=(vec3(.90,.56,.25)*exp(-out1*26.)*.42+vec3(.80,.30,.15)*exp(-out1*9.)*.16)*lit*smoothstep(1.19,1.02,d)*uHalo;
   vec3 col=vec3(0.); float a=0.;
   if(d<1.02){
     vec2 q=v/R; float z=sqrt(max(0.,1.-dot(q,q)));
@@ -161,7 +162,7 @@ void main(){
     col+=vec3(.66,.52,.34)*m.g*.20*face;
     col+=vec3(.92,.84,.70)*m.r*.62*face+vec3(.62,.50,.36)*soft*.34*face;
     col+=ramp(heat*.62)*pow(heat,1.25)*uBloom*mix(.5,1.,land)*face;
-    col+=vec3(.86,.56,.26)*rim*.40*lit;
+    col+=vec3(.86,.56,.26)*rim*.40*lit*mix(.5,1.,uHalo);
     col=1.-exp(-col*1.35);
     a=edge;
   }
@@ -185,7 +186,8 @@ void main(){
 const DFRAG = `#version 300 es
 precision highp float; in float k; in float w; out vec4 o;
 void main(){ float d=length(gl_PointCoord-.5)*2.; float e=smoothstep(1.,.25,d);
-  o=vec4(mix(vec3(1.,.36,.06),vec3(1.,.54,.16),w)*e*k,0.); }`;
+  vec3 c=mix(vec3(.91,.38,.23),vec3(.79,.66,.30),smoothstep(.45,1.,w)); // site ember #e8613a to gold #c9a84c
+  float al=e*min(k,1.); o=vec4(c*al,al); }`;
 
 function setup(canvas, software) {
   const gl = canvas.getContext("webgl2", { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, powerPreference: "low-power", failIfMajorPerformanceCaveat: !software });
@@ -198,13 +200,13 @@ function setup(canvas, software) {
     const u = {}; for (const n of names) u[n] = gl.getUniformLocation(pr, n);
     return { pr, u };
   };
-  const earth = program(VERT, FRAG, ["uMap", "uOld", "uNew", "uRot", "uMix", "uPx", "uIn", "uBloom"]);
+  const earth = program(VERT, FRAG, ["uMap", "uOld", "uNew", "uRot", "uMix", "uPx", "uIn", "uBloom", "uHalo"]);
   const dots = program(DVERT, DFRAG, ["uRot", "uTime", "uSize", "uFade"]);
   const u = earth.u; gl.useProgram(earth.pr);
   const buffer = (data, n) => { const vao = gl.createVertexArray(), buf = gl.createBuffer(); gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, n, gl.FLOAT, false, 0, 0); return { vao, buf, count: data.length / n }; };
   const quad = buffer(new Float32Array([-1, -1, 3, -1, -1, 3]), 2);
-  gl.uniform1i(u.uMap, 0); gl.uniform1i(u.uOld, 1); gl.uniform1i(u.uNew, 2); gl.uniform1f(u.uBloom, BLOOM);
-  gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ZERO, gl.ONE); // lights add up where they overlap
+  gl.uniform1i(u.uMap, 0); gl.uniform1i(u.uOld, 1); gl.uniform1i(u.uNew, 2); gl.uniform1f(u.uBloom, BLOOM); gl.uniform1f(u.uHalo, HALO);
+  gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); // layered, not added: overlapping dots keep the site's colors
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1); gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
   const tex = () => { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR); return t; };
   const heat = (data) => { const t = tex(); gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, HW, HH, 0, gl.RED, gl.UNSIGNED_BYTE, data); return t; };
