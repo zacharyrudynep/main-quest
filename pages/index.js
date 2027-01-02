@@ -3606,6 +3606,18 @@ function ATSPill({ats,onClick}){
 // ── JOB CARD ──────────────────────────────────────────────────────────────────
 // Placeholder shown where the job list goes while the board loads: rows shaped like the real
 // region → studio rows, gently pulsing, with a thin progress line on top.
+// Gives everything on screen its moment: each piece reacts as the band of light reaches its height.
+// What was already showing (header, search, sort bar) dips and comes back; new content fades in.
+const WAVE_MS=1300; // keep in step with .mq-sweep
+function _startWave(){
+  const vh=window.innerHeight||1, dips=[];
+  const at=(el,lead)=>{ const r=el.getBoundingClientRect(), y=Math.min(1,Math.max(0,(r.top+Math.min(r.height,vh)/2)/vh)); el.style.setProperty("--d",Math.round(Math.max(0,WAVE_MS*(y+.135)/1.45-lead))+"ms"); };
+  document.querySelectorAll(".mq-reveal>*").forEach((el,i)=>{ if(i<40)at(el,160); else el.style.setProperty("--d",WAVE_MS+"ms"); });
+  document.querySelectorAll(".mq-leave>*>*").forEach(el=>at(el,330));
+  document.querySelectorAll(".mq-fade").forEach(el=>at(el,120));
+  document.querySelectorAll("header>*, main>*:not([data-board]), [data-sortbar]").forEach(el=>{ at(el,330); el.setAttribute("data-dip",""); dips.push(el); });
+  return ()=>dips.forEach(el=>el.removeAttribute("data-dip"));
+}
 function BoardSkeleton({mobile,pct}){
   const bar=(w,h,a)=>({height:h,width:w,borderRadius:h/2,background:`rgba(201,168,76,${a})`,animation:"mqskel 1.3s ease-in-out infinite"});
   const rows=[[["46%","30%"],["58%","22%"],["38%","26%"],["52%","18%"]],[["41%","24%"],["63%","20%"],["49%","28%"]],[["55%","22%"],["36%","30%"]]];
@@ -4245,14 +4257,20 @@ function AnalyticsToggle(){
     <div style={{fontSize:10,color:"rgba(244,237,216,.3)",marginTop:2}}>Details in our <a href="/privacy" style={{color:"rgba(201,168,76,.6)"}}>Privacy Policy</a>.</div>
   </div>;
 }
-function AiUsageBar(){
-  const [data,setData]=useState(null);
+async function _fetchAiUsage(){ try{ const {data:s}=await supabase.auth.getSession(); const tk=s&&s.session&&s.session.access_token; if(!tk)return null; const r=await fetch("/api/ai/usage",{headers:{Authorization:`Bearer ${tk}`}}); const j=await r.json().catch(()=>null); return r.ok?j:null; }catch(e){ return null; } }
+let _aiUse={uid:null,req:null,data:null}; // started before the bar is on screen, so it can appear complete
+function _askAiUsage(uid){ if(_aiUse.uid===uid&&_aiUse.req)return; const me={uid,req:null,data:null}; _aiUse=me; me.req=_fetchAiUsage().then(j=>{ me.data=j; return j; }); }
+// Same size as the AI uses button, pulsing like the rest of the skeleton.
+function PillWait(){ return <span aria-hidden="true" style={{display:"inline-block",flexShrink:0,width:140,height:30,borderRadius:20,background:"rgba(201,168,76,.12)",border:"1px solid rgba(201,168,76,.16)",animation:"mqskel 1.3s ease-in-out infinite"}}/>; }
+function AiUsageBar({uid}){
+  const [data,setData]=useState(()=>_aiUse.uid===uid?_aiUse.data:null);
+  const [failed,setFailed]=useState(false);
   const [open,setOpen]=useState(false);
   const [,setNow]=useState(0);
-  const load=async()=>{ try{ const {data:s}=await supabase.auth.getSession(); const tk=s&&s.session&&s.session.access_token; if(!tk)return; const r=await fetch("/api/ai/usage",{headers:{Authorization:`Bearer ${tk}`}}); const j=await r.json().catch(()=>({})); if(r.ok)setData(j); }catch(e){} };
-  useEffect(()=>{ load(); const onVis=()=>{ if(!document.hidden) load(); }; document.addEventListener("visibilitychange",onVis); return ()=>document.removeEventListener("visibilitychange",onVis); },[]);
+  const load=async()=>{ const j=await _fetchAiUsage(); if(j)setData(j); return j; };
+  useEffect(()=>{ (async()=>{ const early=_aiUse.uid===uid&&_aiUse.req; _aiUse={uid:null,req:null,data:null}; const j=early?await early:null; if(j)setData(j); else if(!(await load()))setFailed(true); })(); const onVis=()=>{ if(!document.hidden) load(); }; document.addEventListener("visibilitychange",onVis); return ()=>document.removeEventListener("visibilitychange",onVis); },[]);
   useEffect(()=>{ if(!open)return; load(); const t=setInterval(()=>setNow(n=>n+1),1000); return ()=>clearInterval(t); },[open]);
-  if(!data) return null;
+  if(!data) return failed?null:<PillWait/>;
   const unlimited=!!(data.unlimited||data.isAdmin);
   const limit=data.limit||40;
   const remaining=unlimited?limit:Math.max(0,limit-(data.used||0));
@@ -4624,7 +4642,7 @@ export default function App() {
   const [liveStatus,setLiveStatus]=useState("idle");
   const [loadProgress,setLoadProgress]=useState(0);      // 0..100 for the intro loader
   const [introDone,setIntroDone]=useState(()=>__mqFreshBoard()); // fresh in-memory board skips the loader on soft nav
-  // True for about 1.5 s after the first load finishes: the skeleton fades out while the rows wave in.
+  // True for about 2 s after the first load finishes: the skeleton fades out while the rows wave in.
   // Coming back to a board that's already loaded skips it.
   const [reveal,setReveal]=useState(false);
   const wasLoadingRef=useRef(!introDone);
@@ -4632,7 +4650,7 @@ export default function App() {
     if(!introDone||!wasLoadingRef.current) return;
     wasLoadingRef.current=false; setReveal(true);
   },[introDone]);
-  useEffect(()=>{ if(!reveal) return; const t=setTimeout(()=>setReveal(false),1500); return ()=>clearTimeout(t); },[reveal]);
+  useLayoutEffect(()=>{ if(!reveal) return; const end=_startWave(); const t=setTimeout(()=>setReveal(false),2000); return ()=>{clearTimeout(t);end();}; },[reveal]);
   // Cosmetic randomized loader numbers — the real load still ends the instant it's ready.
   const [displayPct,setDisplayPct]=useState(()=>Math.floor(Math.random()*8)+2);
   useEffect(()=>{
@@ -4978,6 +4996,13 @@ export default function App() {
   useEffect(()=>{ const uid=user&&user.id; _mqSetTier({uid:uid||null,ready:!uid||appPlanFor===uid,rank:!uid?-1:(appAdmin||appPremium)?2:planRank(appPlan)}); },[user&&user.id,appPlanFor,appAdmin,appPremium,appPlan]);
   const appFreeCredits = (user && user.profile && Number(user.profile.freeAiCredits)) || 0;
   const onbStatus = onboardingComplete((user && user.profile) || {}, appIsPlus);
+  // Members who had the AI uses bar last time get its numbers requested right away, alongside the plan check.
+  useEffect(()=>{
+    const uid=user&&user.id; if(!uid) return; let had=false; try{ had=localStorage.getItem("mq_ai_bar")===uid; }catch(e){}
+    if(appPlanFor!==uid){ if(had)_askAiUsage(uid); return; }
+    const has=appPremium||appAdmin; if(has)_askAiUsage(uid);
+    try{ if(has)localStorage.setItem("mq_ai_bar",uid); else if(had)localStorage.removeItem("mq_ai_bar"); }catch(e){}
+  },[user&&user.id,appPlanFor,appPremium,appAdmin]);
   const planReady=!!(user&&appPlanFor===user.id); // until then everyone looks like Basic, so plan-based header items wait
   useEffect(() => {
     if (!user || !user.id) return;
@@ -5643,7 +5668,7 @@ export default function App() {
     {/* Desktop background globe — large, bottom-left, behind everything */}
     {!filterInline&&tab==="jobs"&&<div style={{position:"fixed",left:-190,bottom:-190,zIndex:0,pointerEvents:"none"}}><GlobeHeatmap size={720} places={heatPlaces} studios={heatStudios}/></div>}
     {/* Styles */}
-    <style>{`@keyframes mqRise{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}@keyframes mqFade{from{opacity:0}to{opacity:1}}@keyframes mqGone{from{opacity:1}to{opacity:0}}@keyframes mqSweep{0%{opacity:0;transform:translateY(-160px)}18%{opacity:1}75%{opacity:.7}100%{opacity:0;transform:translateY(620px)}}.mq-fade{animation:mqFade .6s ease both}.mq-reveal>*{animation:mqRise .65s cubic-bezier(.22,.8,.3,1) backwards}.mq-reveal>*:nth-child(1){animation-delay:0ms}.mq-reveal>*:nth-child(2){animation-delay:75ms}.mq-reveal>*:nth-child(3){animation-delay:150ms}.mq-reveal>*:nth-child(4){animation-delay:225ms}.mq-reveal>*:nth-child(5){animation-delay:300ms}.mq-reveal>*:nth-child(6){animation-delay:375ms}.mq-reveal>*:nth-child(7){animation-delay:450ms}.mq-reveal>*:nth-child(8){animation-delay:525ms}.mq-reveal>*:nth-child(9){animation-delay:600ms}.mq-reveal>*:nth-child(n+10){animation-delay:675ms}.mq-leave{position:absolute;top:0;left:0;right:0;pointer-events:none}.mq-leave>*>*{animation:mqGone .4s ease forwards}.mq-leave>*>*:nth-child(1){animation-delay:0ms}.mq-leave>*>*:nth-child(2){animation-delay:150ms}.mq-leave>*>*:nth-child(3){animation-delay:300ms}.mq-leave>*>*:nth-child(4){animation-delay:450ms}.mq-leave>*>*:nth-child(n+5){animation-delay:600ms}.mq-sweep{position:absolute;top:0;left:0;right:0;height:160px;pointer-events:none;z-index:2;background:linear-gradient(180deg,transparent,rgba(240,208,128,.10) 55%,rgba(232,97,58,.07) 75%,transparent);animation:mqSweep 1.15s cubic-bezier(.4,.1,.5,1) both}@media (prefers-reduced-motion:reduce){.mq-reveal>*{animation:mqFade .3s ease backwards;animation-delay:0ms!important}.mq-sweep{display:none}}@keyframes mqglow{0%,100%{text-shadow:0 0 7px rgba(240,208,128,.45)}50%{text-shadow:0 0 15px rgba(240,208,128,.9)}}@keyframes mqspin{to{transform:rotate(360deg)}}@keyframes journeyGlow{0%,100%{box-shadow:0 0 10px rgba(240,208,128,.25);}50%{box-shadow:0 0 18px rgba(240,208,128,.5);}}*{box-sizing:border-box;margin:0;padding:0;}:root{color-scheme:dark;}html{color-scheme:dark;}body{background:#080608!important;color-scheme:dark;-webkit-text-size-adjust:100%;}@keyframes ob1{0%,100%{transform:translate(0,0)}50%{transform:translate(50px,-30px)}}@keyframes ob2{0%,100%{transform:translate(0,0)}50%{transform:translate(-60px,30px)}}@keyframes ob3{0%,100%{transform:translate(0,0)}50%{transform:translate(30px,-50px)}}@keyframes pnew{0%,100%{box-shadow:0 0 0 0 rgba(192,50,26,.5)}50%{box-shadow:0 0 0 5px rgba(192,50,26,0)}}@keyframes mqskel{0%,100%{opacity:.45}50%{opacity:.95}}@keyframes mqpulse{0%{box-shadow:0 0 0 2px rgba(240,208,128,.9),0 0 20px rgba(240,208,128,.55)}100%{box-shadow:0 0 0 2px rgba(240,208,128,0),0 0 6px rgba(240,208,128,0)}}.mq-pulse{animation:mqpulse 1.2s ease-out 2;border-radius:10px;}input,select,textarea{font-size:16px!important;}select{color-scheme:dark;}select option,select optgroup{background-color:#140e0a!important;background:#140e0a!important;color:#f4edd8!important;}select option:hover,select option:checked,select option:focus,select option:active{background-color:#2a1d12!important;background:#2a1d12!important;color:#f0d080!important;}*{-webkit-tap-highlight-color:transparent;}button,a,[role="button"],input,select,textarea,label,summary{touch-action:manipulation;}button,a{-webkit-user-select:none;user-select:none;}input:focus,select:focus,textarea:focus{outline:none;border-color:#c9a84c!important;box-shadow:0 0 0 2px rgba(201,168,76,.15);}::-webkit-scrollbar{width:5px;height:5px;}::-webkit-scrollbar-track{background:transparent;}::-webkit-scrollbar-thumb{background:rgba(201,168,76,.2);border-radius:3px;}button{-webkit-tap-highlight-color:transparent;}button,a{transition:filter .15s ease,transform .15s ease,box-shadow .18s ease;}button:not(:disabled):hover{filter:brightness(1.15);transform:translateY(-1px);}a:hover{filter:brightness(1.15);}button:active{transform:translateY(0);}@media(max-width:640px){.hide-mobile{display:none!important;}}`}</style>
+    <style>{`@keyframes mqRise{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:none}}@keyframes mqFade{from{opacity:0}to{opacity:1}}@keyframes mqGone{from{opacity:1}to{opacity:0}}@keyframes mqDip{0%,100%{opacity:1}42%{opacity:.28}}@keyframes mqSweep{0%{opacity:0;transform:translateY(-45vh)}14%{opacity:1}82%{opacity:1}100%{opacity:0;transform:translateY(100vh)}}.mq-fade{animation:mqFade .6s ease var(--d,0ms) backwards}.mq-reveal>*{animation:mqRise .65s cubic-bezier(.22,.8,.3,1) var(--d,0ms) backwards}[data-dip]{animation:mqDip .75s ease-in-out var(--d,0ms)}.mq-leave{position:absolute;top:0;left:0;right:0;pointer-events:none}.mq-leave>*>*{animation:mqGone .4s ease var(--d,0ms) forwards}.mq-sweep{position:fixed;top:0;left:0;right:0;height:45vh;pointer-events:none;z-index:150;background:linear-gradient(180deg,transparent,rgba(201,168,76,.05) 35%,rgba(240,208,128,.15) 68%,rgba(232,97,58,.10) 82%,transparent);animation:mqSweep 1.3s linear both}@media (prefers-reduced-motion:reduce){.mq-reveal>*{animation:mqFade .3s ease backwards}.mq-sweep{display:none}[data-dip]{animation:none}}@keyframes mqglow{0%,100%{text-shadow:0 0 7px rgba(240,208,128,.45)}50%{text-shadow:0 0 15px rgba(240,208,128,.9)}}@keyframes mqspin{to{transform:rotate(360deg)}}@keyframes journeyGlow{0%,100%{box-shadow:0 0 10px rgba(240,208,128,.25);}50%{box-shadow:0 0 18px rgba(240,208,128,.5);}}*{box-sizing:border-box;margin:0;padding:0;}:root{color-scheme:dark;}html{color-scheme:dark;}body{background:#080608!important;color-scheme:dark;-webkit-text-size-adjust:100%;}@keyframes ob1{0%,100%{transform:translate(0,0)}50%{transform:translate(50px,-30px)}}@keyframes ob2{0%,100%{transform:translate(0,0)}50%{transform:translate(-60px,30px)}}@keyframes ob3{0%,100%{transform:translate(0,0)}50%{transform:translate(30px,-50px)}}@keyframes pnew{0%,100%{box-shadow:0 0 0 0 rgba(192,50,26,.5)}50%{box-shadow:0 0 0 5px rgba(192,50,26,0)}}@keyframes mqskel{0%,100%{opacity:.45}50%{opacity:.95}}@keyframes mqpulse{0%{box-shadow:0 0 0 2px rgba(240,208,128,.9),0 0 20px rgba(240,208,128,.55)}100%{box-shadow:0 0 0 2px rgba(240,208,128,0),0 0 6px rgba(240,208,128,0)}}.mq-pulse{animation:mqpulse 1.2s ease-out 2;border-radius:10px;}input,select,textarea{font-size:16px!important;}select{color-scheme:dark;}select option,select optgroup{background-color:#140e0a!important;background:#140e0a!important;color:#f4edd8!important;}select option:hover,select option:checked,select option:focus,select option:active{background-color:#2a1d12!important;background:#2a1d12!important;color:#f0d080!important;}*{-webkit-tap-highlight-color:transparent;}button,a,[role="button"],input,select,textarea,label,summary{touch-action:manipulation;}button,a{-webkit-user-select:none;user-select:none;}input:focus,select:focus,textarea:focus{outline:none;border-color:#c9a84c!important;box-shadow:0 0 0 2px rgba(201,168,76,.15);}::-webkit-scrollbar{width:5px;height:5px;}::-webkit-scrollbar-track{background:transparent;}::-webkit-scrollbar-thumb{background:rgba(201,168,76,.2);border-radius:3px;}button{-webkit-tap-highlight-color:transparent;}button,a{transition:filter .15s ease,transform .15s ease,box-shadow .18s ease;}button:not(:disabled):hover{filter:brightness(1.15);transform:translateY(-1px);}a:hover{filter:brightness(1.15);}button:active{transform:translateY(0);}@media(max-width:640px){.hide-mobile{display:none!important;}}`}</style>
     {/* BG orbs */}
     <div style={{position:"fixed",inset:0,pointerEvents:"none",zIndex:0}}>
       <div style={{position:"absolute",width:600,height:600,borderRadius:"50%",filter:"blur(120px)",opacity:.16,background:"radial-gradient(circle,#c9a84c,transparent)",top:-200,left:-100,animation:"ob1 20s ease-in-out infinite"}}/>
@@ -5651,6 +5676,7 @@ export default function App() {
       <div style={{position:"absolute",width:450,height:450,borderRadius:"50%",filter:"blur(100px)",opacity:.1,background:"radial-gradient(circle,#4a2d6e,transparent)",top:"35%",left:"45%",animation:"ob3 17s ease-in-out infinite"}}/>
       <div style={{position:"absolute",inset:0,backgroundImage:"linear-gradient(rgba(201,168,76,.025) 1px,transparent 1px),linear-gradient(90deg,rgba(201,168,76,.025) 1px,transparent 1px)",backgroundSize:"56px 56px"}}/>
     </div>
+    {reveal&&<div className="mq-sweep" aria-hidden="true"/>}
     {/* Header */}
     <header style={{position:"sticky",top:0,zIndex:100,background:"rgba(8,6,8,.88)",backdropFilter:"blur(30px)",borderBottom:"1px solid rgba(201,168,76,.14)",display:"flex",flexDirection:"row",alignItems:"center",justifyContent:"space-between",padding:compactBar?"8px 14px":"0 24px",height:compactBar?"auto":66,gap:10,flexWrap:compactBar?"wrap":"nowrap"}}>
       {/* LEFT: Logo + sync/refresh */}
@@ -5677,8 +5703,9 @@ export default function App() {
       </div>
       {/* RIGHT: Inbox + Profile */}
       <div style={{display:"flex",alignItems:"center",gap:8,flex:mobile?"0 0 auto":"1 1 0",justifyContent:"flex-end"}}>
-      {planReady&&introDone&&user.profile&&user.profile.onbDismissed&&!onbStatus.complete&&<OnboardingReopenButton onClick={()=>patchProfile({onbDismissed:false})}/>}
-      {planReady&&<div style={{display:"flex",alignItems:"center",visibility:introDone?"visible":"hidden",opacity:introDone?1:0,transition:"opacity .6s ease"}}>{(appPremium||appAdmin)?<AiUsageBar/>:appIsPlus?<UpgradeLink label="Plus"/>:appFreeCredits>0?<FreeCreditPill credits={appFreeCredits}/>:<UpgradeLink label="Upgrade now"/>}</div>}
+      {planReady&&introDone&&user.profile&&user.profile.onbDismissed&&!onbStatus.complete&&<span className="mq-fade" style={{display:"inline-flex"}}><OnboardingReopenButton onClick={()=>patchProfile({onbDismissed:false})}/></span>}
+      {user&&!(planReady&&introDone)&&<PillWait/>}
+      {planReady&&introDone&&<div className="mq-fade" style={{display:"flex",alignItems:"center"}}>{(appPremium||appAdmin)?<AiUsageBar uid={user.id}/>:appIsPlus?<UpgradeLink label="Plus"/>:appFreeCredits>0?<FreeCreditPill credits={appFreeCredits}/>:<UpgradeLink label="Upgrade now"/>}</div>}
       {user&&<button onClick={()=>setShowInbox(true)} title="Inbox" style={{position:"relative",display:"flex",alignItems:"center",justifyContent:"center",width:36,height:36,background:"rgba(201,168,76,.06)",border:"1px solid rgba(201,168,76,.18)",cursor:"pointer",borderRadius:"50%",flexShrink:0}} onMouseEnter={e=>e.currentTarget.style.background="rgba(201,168,76,.1)"} onMouseLeave={e=>e.currentTarget.style.background="rgba(201,168,76,.06)"}>
         <I.Bell s={16} c="#c9a84c"/>
         {inboxUnread>0&&<span style={{position:"absolute",top:-3,right:-3,background:"#e8613a",color:"#fff",borderRadius:20,fontSize:9,minWidth:16,height:16,display:"flex",alignItems:"center",justifyContent:"center",fontWeight:800,padding:"0 4px",border:"2px solid #080608",boxSizing:"border-box"}}>{inboxUnread>9?"9+":inboxUnread}</span>}
@@ -5734,7 +5761,7 @@ export default function App() {
             filter panel floats as a fixed drawer to the RIGHT (beside the list on wide
             screens, pinned to the right edge on narrower ones) so opening it never
             resizes or pushes the job posts. On mobile it stacks in-flow above jobs. */}
-        <div style={{display:"flex",flexDirection:(filterInline||(breakdownJob&&tab==="jobs"))?"column":"row",gap:16,alignItems:"flex-start"}}>
+        <div data-board="" style={{display:"flex",flexDirection:(filterInline||(breakdownJob&&tab==="jobs"))?"column":"row",gap:16,alignItems:"flex-start"}}>
           {introDone&&filterOpen&&<div className={reveal?"mq-fade":undefined} style={(filterInline||(breakdownJob&&tab==="jobs"))?{order:0,position:"relative",width:"100%",flexShrink:0,background:"rgba(16,10,22,.9)",backdropFilter:"blur(20px)",border:"1px solid rgba(201,168,76,.18)",borderRadius:14,padding:"34px 12px 12px",display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(215px,1fr))",gap:"6px 14px",alignItems:"start",marginBottom:4}:{position:"fixed",top:96,left:"max(calc(50% - 878px), 12px)",width:312,maxHeight:"calc(100vh - 112px)",overflowY:"auto",overscrollBehavior:"contain",zIndex:60,background:"rgba(16,10,22,.97)",backdropFilter:"blur(24px)",border:"1px solid rgba(201,168,76,.3)",borderRadius:14,padding:"36px 16px 16px",display:"flex",flexDirection:"column",gap:4,boxShadow:"0 24px 70px rgba(0,0,0,.7)"}}><button onClick={()=>setFilterOpen(false)} title="Close filters" style={{position:"absolute",top:8,right:10,zIndex:3,width:26,height:26,borderRadius:8,background:"rgba(201,168,76,.1)",border:"1px solid rgba(201,168,76,.25)",color:"#c9a84c",cursor:"pointer",fontSize:13,lineHeight:1,display:"flex",alignItems:"center",justifyContent:"center"}}>✕</button>
             <FSection title="Region" count={filters.countries.length} onClear={()=>setFilters(f=>({...f,countries:[]}))}><CheckGroup opts={allCountries} sel={filters.countries} onChange={v=>setFilters(f=>({...f,countries:v}))}/></FSection>
             <FSection title="State / Province / Country" count={filters.states.length} onClear={()=>setFilters(f=>({...f,states:[]}))}>{filters.countries.length===0?<div style={{fontSize:11,color:"rgba(244,237,216,.35)",fontStyle:"italic",padding:"4px 2px",lineHeight:1.45}}>Select a region above to choose specific states, provinces, or countries.</div>:<CheckGroup opts={allStates.filter(s=>filters.countries.some(c=>Object.keys(displayTree[c]||{}).includes(s)))} sel={filters.states} onChange={v=>setFilters(f=>({...f,states:v}))}/>}</FSection>
@@ -5792,7 +5819,7 @@ export default function App() {
           </div>}
           <div style={{order:1,flex:1,minWidth:0,width:(filterInline||(breakdownJob&&tab==="jobs"))?"100%":"auto",display:"flex",flexDirection:"column"}}>
         {/* Sort bar */}
-        <div style={{display:"flex",flexDirection:mobile?"column":"row",alignItems:mobile?"stretch":"center",gap:mobile?8:6,flexWrap:mobile?"nowrap":"wrap",padding:mobile?"8px 10px":"8px 12px",background:"rgba(201,168,76,.03)",border:"1px solid rgba(201,168,76,.08)",borderRadius:10,marginBottom:12}}>
+        <div data-sortbar="" style={{display:"flex",flexDirection:mobile?"column":"row",alignItems:mobile?"stretch":"center",gap:mobile?8:6,flexWrap:mobile?"nowrap":"wrap",padding:mobile?"8px 10px":"8px 12px",background:"rgba(201,168,76,.03)",border:"1px solid rgba(201,168,76,.08)",borderRadius:10,marginBottom:12}}>
           <div style={{display:"flex",alignItems:"center",gap:mobile?4:6,flexWrap:"nowrap",overflowX:mobile?"auto":"visible",maxWidth:"100%"}}><span style={{fontSize:9,color:"rgba(201,168,76,.6)",fontFamily:"'Cinzel',serif",textTransform:"uppercase",letterSpacing:.8,marginRight:2,flexShrink:0}}>Sort:</span>
           {sortChip("default","Default")}{sortChip("match","Best Match")}{sortChip("newest","Newest",true)}{sortChip("experience",mobile?"Exp Level":"Experience Level",true)}</div>{!mobile&&<div style={{flex:1}}/>}<div style={{display:"flex",alignItems:"center",gap:6,justifyContent:mobile?"space-between":"flex-end",width:mobile?"100%":"auto"}}><button onClick={()=>{setHideLocationTabs(v=>!v);setFlatLimit(200);}} title="Toggle a flat job list with no region/state tabs" style={{background:hideLocationTabs?"rgba(201,168,76,.16)":"rgba(201,168,76,.05)",border:`1px solid ${hideLocationTabs?"rgba(201,168,76,.45)":"rgba(201,168,76,.18)"}`,color:hideLocationTabs?"#f0d080":"rgba(244,237,216,.55)",cursor:"pointer",borderRadius:8,fontSize:10,padding:"4px 11px",fontFamily:"'Cinzel',serif",letterSpacing:.3,display:"flex",alignItems:"center",gap:6,transition:"all .15s"}}><span style={{width:22,height:12,borderRadius:8,background:hideLocationTabs?"#c9a84c":"rgba(244,237,216,.15)",position:"relative",flexShrink:0,transition:"background .15s"}}><span style={{position:"absolute",top:2,left:hideLocationTabs?12:2,width:8,height:8,borderRadius:"50%",background:hideLocationTabs?"#0a0608":"rgba(244,237,216,.6)",transition:"left .15s"}}/></span>Hide location tabs</button>
           {!hideLocationTabs&&<button onClick={()=>setExpanded({})} title="Collapse all companies, states and countries" style={{background:"rgba(201,168,76,.05)",border:"1px solid rgba(201,168,76,.18)",color:"rgba(244,237,216,.55)",cursor:"pointer",borderRadius:8,fontSize:10,padding:"4px 11px",fontFamily:"'Cinzel',serif",letterSpacing:.3,display:"flex",alignItems:"center",gap:5}}><I.Chevron s={10} c="currentColor" dir="up"/>Close all tabs</button>}</div>
@@ -5800,7 +5827,6 @@ export default function App() {
         {/* Job tree */}
         <div style={{position:"relative"}}>
         {(!introDone||reveal)&&<div className={introDone?"mq-leave":undefined} aria-hidden={introDone||undefined}><BoardSkeleton mobile={mobile} pct={introDone?100:Math.max(4,Math.max(displayPct,loadProgress))}/></div>}
-        {reveal&&<div style={{position:"absolute",inset:0,overflow:"hidden",pointerEvents:"none",borderRadius:12,zIndex:2}}><div className="mq-sweep"/></div>}
         <div className={reveal?"mq-reveal":undefined} style={{display:introDone?"flex":"none",flexDirection:"column",gap:8}}>
           {(hideLocationTabs||jobSort!=="default")?(
             flatJobs.length===0?
