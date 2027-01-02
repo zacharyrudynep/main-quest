@@ -40,7 +40,7 @@ export default async function handler(req, res) {
       const t0 = Date.now();
       const ctrl = new AbortController();
       // Paged feeds (and Workday's throttle retries) need longer than single-request ones.
-      const t = setTimeout(() => ctrl.abort(), /^(workday|dayforce|smartrecruiters|rippling|avature|phenom)$/.test(platform) ? 90000 : 28000);
+      const t = setTimeout(() => ctrl.abort(), /^(workday|dayforce|smartrecruiters|rippling|avature|phenom|eightfold|oraclecloud|successfactors|talentlyft|dover|manatal)$/.test(platform) ? 90000 : 28000);
       try {
         const q = `/api/jobs/ats?platform=${platform}&slug=${encodeURIComponent(slug)}`;
         let r;

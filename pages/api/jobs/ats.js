@@ -6,8 +6,27 @@
 // Call it like: /api/jobs/ats?platform=greenhouse&slug=riotgames
 // Returns: { jobs: [...], count: N, platform, slug, used }
 
+import { moreVariants } from '../../../lib/atsMore';
+
 export default async function handler(req, res) {
-  const { platform, slug, debug } = req.query;
+  const { platform, debug } = req.query;
+  // Optional per-studio filter after "#": "board#ireland|dublin" keeps only jobs mentioning
+  // one of the terms ("!term" excludes). Lets several studios share one company-wide board
+  // (Keywords' Oracle tenant, Netflix's Eightfold site) and each show only their own roles.
+  const [slug, filterRaw] = String(req.query.slug || '').split('#');
+  const fTerms = String(filterRaw || '').toLowerCase().split('|').map(t => t.trim()).filter(Boolean);
+  if (fTerms.length) {
+    const inc = fTerms.filter(t => !t.startsWith('!')), exc = fTerms.filter(t => t.startsWith('!')).map(t => t.slice(1)).filter(Boolean);
+    const orig = res.json.bind(res);
+    res.json = (b) => {
+      if (b && Array.isArray(b.jobs)) {
+        const before = b.jobs.length;
+        b.jobs = b.jobs.filter(j => { const t = JSON.stringify(j).toLowerCase(); return (!inc.length || inc.some(x => t.includes(x))) && !exc.some(x => t.includes(x)); });
+        b.count = b.jobs.length; b.filter = { terms: fTerms, before };
+      }
+      return orig(b);
+    };
+  }
 
   // Cache at Vercel's edge/CDN so we don't re-hit the ATS for every visitor.
   //   s-maxage            → how long the CDN serves the cached copy outright
@@ -353,6 +372,35 @@ export default async function handler(req, res) {
   };
 
   for (const v of variants) {
+    // Multi-request platforms (lib/atsMore.js): the variant drives its own requests through
+    // ctx.get, which uses the same retry / Cloudflare-Worker fallback as everything else.
+    if (v.custom) {
+      let throttled = false;
+      try {
+        const ctx = { get: async (u, o = {}) => {
+          const method = o.method || 'GET';
+          const opts = { method, headers: { ...headers, ...(o.accept ? { Accept: o.accept } : {}), ...(o.headers || {}) }, signal: AbortSignal.timeout(20000), ...(method !== 'GET' ? { noRelay: true } : {}) };
+          if (o.body) { opts.body = typeof o.body === 'string' ? o.body : JSON.stringify(o.body); opts.headers['Content-Type'] = 'application/json'; }
+          const sf = await smartFetch(u, opts);
+          const t = await sf.r.text();
+          if (sf.r.status === 429 || sf.r.status >= 500) throttled = true;
+          if (debug) attempts.push({ url: u, status: sf.r.status, sub: true, optional: true, ...(sf.worker ? { via: 'cloudflare-worker' } : {}) });
+          return { ok: sf.r.ok, status: sf.r.status, text: t, finalUrl: sf.finalUrl, json: () => { try { return JSON.parse(t); } catch (e) { return null; } } };
+        } };
+        const out = await v.custom(ctx);
+        const jobs = Array.isArray(out) ? out : [];
+        if (Array.isArray(out) && !slugValid) { slugValid = true; validVia = v.url; }
+        attempts.push({ url: v.url, custom: true, found: jobs.length, validShape: Array.isArray(out), ...(!Array.isArray(out) && throttled ? { status: 503 } : {}) });
+        if (jobs.length > 0) {
+          CACHE_HIT();
+          return res.status(200).json({ jobs, count: jobs.length, platform, slug, used: v.url, slugValid: true, ...(debug ? { attempts } : {}) });
+        }
+      } catch (err) {
+        const code = (err && err.cause && err.cause.code) || '';
+        attempts.push({ url: v.url, error: String(err.message || err).slice(0, 80) + (code ? ` (${code})` : ''), ...(/ENOTFOUND|EAI_AGAIN|CERT_/.test(code) ? { dns: true } : {}) });
+      }
+      continue;
+    }
     try {
       const opts = { method: v.method || 'GET', headers: { ...headers, ...(v.headers || {}) }, signal: AbortSignal.timeout(20000), ...(v.noRelay ? { noRelay: true } : {}) };
       if (v.body) { opts.body = JSON.stringify(v.body); opts.headers['Content-Type'] = 'application/json'; }
@@ -449,6 +497,8 @@ export default async function handler(req, res) {
 }
 
 function buildVariants(platform, slug) {
+  const more = moreVariants(platform, slug);
+  if (more) return more;
   switch (platform) {
     case 'greenhouse':
       return [
